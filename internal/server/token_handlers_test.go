@@ -14,6 +14,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/jwt"
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
@@ -27,6 +28,7 @@ import (
 type tokenEnv struct {
 	*handlerEnv
 	tokens *token.Service
+	svc    *authcode.Service
 }
 
 func newTokenEnv(t *testing.T) *tokenEnv {
@@ -116,7 +118,10 @@ func newTokenEnvDepsWithWrap(t *testing.T, wrap func(oauth.Store) oauth.Store, r
 		t.Fatal(err)
 	}
 
-	svc, err := authcode.New(authcode.Config{Store: svcStore, Clock: clk, Random: rnd, Tokens: tokens})
+	svc, err := authcode.New(authcode.Config{
+		Store: svcStore, Clock: clk, Random: rnd, Tokens: tokens,
+		Issuer: issuer, TokenEndpoint: issuer + "/oauth/token", JWKSCache: jwtassert.NewCache(nil, false),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,13 +130,14 @@ func newTokenEnvDepsWithWrap(t *testing.T, wrap func(oauth.Store) oauth.Store, r
 		t.Fatal(err)
 	}
 	proofs := dpop.NewVerifier(dpop.Config{Clock: clk, Replay: replay(clk)})
-	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: true, Tokens: tokens, DPoP: proofs}
+	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: true,
+		Tokens: tokens, DPoP: proofs, RegistrationEnabled: true, RegistrationScopes: []string{"openid", "read"}}
 	if tweak != nil {
 		tweak(clk, &deps)
 	}
 	h := server.New(deps)
 	env := &handlerEnv{h: h, store: st, clock: clk}
-	return &tokenEnv{handlerEnv: env, tokens: tokens}
+	return &tokenEnv{handlerEnv: env, tokens: tokens, svc: svc}
 }
 
 // issueAccessToken mints a real access token for the given client, so tests

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
+	"github.com/ianlintner/go-oauth2-server/internal/storage/jwtstate"
 )
 
 // Lists are stored as JSON arrays; nil and empty both read back as an empty
@@ -40,15 +42,19 @@ func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 type clientRepo struct{ db execer }
 
 func (r *clientRepo) Create(ctx context.Context, c oauth.Client) error {
+	if err := jwtassert.ValidateClientRegistration(c); err != nil {
+		return err
+	}
 	public := 0
 	if c.Public {
 		public = 1
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Name, c.SecretHash, c.AuthMethod, public,
-		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors))
+		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
+		c.JWKS, c.JWKSURI)
 	return createErr(err)
 }
 
@@ -60,9 +66,9 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		resources, actors         string
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors
+		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri
 		 FROM clients WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors)
+		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Client{}, oauth.ErrNotFound
 	}
@@ -117,6 +123,14 @@ func (r *userRepo) GetByUsername(ctx context.Context, username string) (oauth.Us
 		return oauth.User{}, err
 	}
 	return u, nil
+}
+
+func (r *userRepo) GetByID(ctx context.Context, id string) (oauth.User, error) {
+	return jwtstate.GetUserBy(ctx, r.db, "id", id)
+}
+
+func (r *userRepo) GetByEmail(ctx context.Context, email string) (oauth.User, error) {
+	return jwtstate.GetUserBy(ctx, r.db, "email", email)
 }
 
 // --- sessions ---
