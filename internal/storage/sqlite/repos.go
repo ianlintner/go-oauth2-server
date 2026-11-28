@@ -45,10 +45,10 @@ func (r *clientRepo) Create(ctx context.Context, c oauth.Client) error {
 		public = 1
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Name, c.SecretHash, c.AuthMethod, public,
-		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources))
+		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors))
 	return createErr(err)
 }
 
@@ -57,12 +57,12 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		c                         oauth.Client
 		public                    int
 		redirects, scopes, grants string
-		resources                 string
+		resources, actors         string
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources
+		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors
 		 FROM clients WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources)
+		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Client{}, oauth.ErrNotFound
 	}
@@ -80,6 +80,9 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		return oauth.Client{}, err
 	}
 	if c.Resources, err = decodeList(resources); err != nil {
+		return oauth.Client{}, err
+	}
+	if c.AllowedActors, err = decodeList(actors); err != nil {
 		return oauth.Client{}, err
 	}
 	return c, nil
@@ -321,20 +324,44 @@ func (r *refreshRepo) RevokeFamily(ctx context.Context, familyID string, now tim
 
 type accessTokenRepo struct{ db execer }
 
+// Create inserts the token. The grant id links it to the authorization grant,
+// so a replay of that grant's code can revoke it (RFC 9700 §2.1.1). A jti
+// tombstone left by Revoke before issuance is completed in place and stays
+// revoked, so a replay detected during issuance cannot leave a live token.
 func (r *accessTokenRepo) Create(ctx context.Context, t oauth.AccessToken) error {
 	return r.insert(ctx, r.db, t)
 }
 
-// insert writes the token. A token created under a grant that has already been
-// revoked is dead on arrival (revoked_at is taken from the grant's revocation
-// record), so an issuance that races a revocation cannot leave a usable token
-// behind. An empty grant id is never in the table.
+// insert writes the token directly on the supplied handle (a repository or a
+// transaction). Two issuance races are handled here:
+//   - a grant revoked before issuance: revoked_at is copied from the grant's
+//     revocation record at insert time, so the token is dead on arrival;
+//   - a jti revoked before it existed: Revoke leaves a tombstone (client_id =
+//     ”, revoked_at set), which is completed in place and stays revoked.
+//
+// An empty grant id never matches the table, so legacy/unlinked tokens are
+// unaffected; any other existing jti is a genuine duplicate (ErrConflict).
 func (r *accessTokenRepo) insert(ctx context.Context, db execer, t oauth.AccessToken) error {
-	_, err := db.ExecContext(ctx,
+	res, err := db.ExecContext(ctx,
 		`INSERT INTO access_tokens (jti, grant_id, client_id, user_id, scope, issued_at, expires_at, revoked_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT revoked_at FROM revoked_grants WHERE grant_id = ?))`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT revoked_at FROM revoked_grants WHERE grant_id = ?))
+		 ON CONFLICT (jti) DO UPDATE SET grant_id = excluded.grant_id, client_id = excluded.client_id,
+		   user_id = excluded.user_id, scope = excluded.scope,
+		   issued_at = excluded.issued_at, expires_at = excluded.expires_at,
+		   revoked_at = COALESCE(access_tokens.revoked_at, excluded.revoked_at)
+		 WHERE access_tokens.client_id = '' AND access_tokens.revoked_at IS NOT NULL`,
 		t.JTI, t.GrantID, t.ClientID, t.UserID, t.Scope, nanos(t.IssuedAt), nanos(t.ExpiresAt), t.GrantID)
-	return createErr(err)
+	if err != nil {
+		return createErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return oauth.ErrConflict
+	}
+	return nil
 }
 
 func (r *accessTokenRepo) GetByJTI(ctx context.Context, jti string) (oauth.AccessToken, error) {
@@ -363,15 +390,43 @@ func (r *accessTokenRepo) GetByJTI(ctx context.Context, jti string) (oauth.Acces
 
 // Revoke sets revoked_at eagerly and reports whether the token was active. It
 // is idempotent: revoking an unknown or already-revoked token is not an error.
+// Revoking a jti that has no row yet records a revocation tombstone (empty
+// client_id) that a later Create completes while keeping it revoked, so
+// revoking a grant cannot lose a race against the issuance of its token. The
+// update/insert/update sequence closes the window where Create lands between
+// the first update and the tombstone insert.
 func (r *accessTokenRepo) Revoke(ctx context.Context, jti string, now time.Time) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE access_tokens SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL`,
-		nanos(now), jti)
+	const upd = `UPDATE access_tokens SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL`
+	res, err := r.db.ExecContext(ctx, upd, nanos(now), jti)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	res, err = r.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO access_tokens (jti, client_id, user_id, scope, issued_at, expires_at, revoked_at)
+		 VALUES (?, '', '', '', ?, ?, ?)`,
+		jti, nanos(now), nanos(now), nanos(now))
+	if err != nil {
+		return false, err
+	}
+	if n, err = res.RowsAffected(); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil // tombstone recorded; nothing was active
+	}
+	// A row appeared concurrently: revoke it.
+	res, err = r.db.ExecContext(ctx, upd, nanos(now), jti)
+	if err != nil {
+		return false, err
+	}
+	if n, err = res.RowsAffected(); err != nil {
 		return false, err
 	}
 	return n > 0, nil

@@ -95,6 +95,10 @@ type Config struct {
 	// HashObserver, when set, is called each time a hash computation starts
 	// (while it holds a concurrency slot). It exists for tests and telemetry.
 	HashObserver func()
+
+	// MaxDelegationDepth bounds the RFC 8693 act chain of a token minted by
+	// the token-exchange grant. DefaultMaxDelegationDepth when zero.
+	MaxDelegationDepth int
 }
 
 // Service is the authorization-code engine.
@@ -108,6 +112,8 @@ type Service struct {
 
 	tokens     *token.Service
 	refreshTTL time.Duration
+
+	maxDelegationDepth int
 
 	// failures rate-limits failed device user-code entry per signed-in user.
 	failures failureLimiter
@@ -138,6 +144,11 @@ func New(cfg Config) (*Service, error) {
 		tokens:     cfg.Tokens,
 		refreshTTL: cfg.RefreshTokenTTL,
 		hashHook:   cfg.HashObserver,
+
+		maxDelegationDepth: cfg.MaxDelegationDepth,
+	}
+	if s.maxDelegationDepth <= 0 {
+		s.maxDelegationDepth = DefaultMaxDelegationDepth
 	}
 	maxHashes, failLimit := cfg.MaxConcurrentHashes, cfg.AuthFailureLimit
 	if maxHashes == 0 {
@@ -189,6 +200,9 @@ type TokenResponse struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 	IDToken      string `json:"id_token,omitempty"`
+	// IssuedTokenType is the RFC 8693 §2.2.1 token-type URN of the issued
+	// token; set only by the token-exchange grant.
+	IssuedTokenType string `json:"issued_token_type,omitempty"`
 }
 
 // ---- authorization endpoint ----
@@ -322,6 +336,21 @@ func hashCode(code string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// codeFamilyID and codeJTI derive the refresh-token family and the access
+// token jti of a code redemption from the code's hash. Neither is a secret
+// (the refresh token value and the JWT signature are), and deriving them
+// lets a replay of the code find and revoke exactly what it issued without
+// a persisted code→token link.
+func codeFamilyID(codeHash string) string {
+	sum := sha256.Sum256([]byte("family:" + codeHash))
+	return hex.EncodeToString(sum[:16])
+}
+
+func codeJTI(codeHash string) string {
+	sum := sha256.Sum256([]byte("jti:" + codeHash))
+	return hex.EncodeToString(sum[:16])
+}
+
 // ---- token endpoint ----
 
 // Token handles a token request. authorization is the raw Authorization
@@ -333,7 +362,7 @@ func (s *Service) Token(ctx context.Context, authorization string, p oauth.Param
 	}
 	// Decide support before authenticating so an unsupported grant (including
 	// the prohibited password grant) is refused without touching credentials.
-	if grant != GrantAuthorizationCode && grant != GrantClientCredentials && grant != GrantRefreshToken && grant != GrantDeviceCode {
+	if grant != GrantAuthorizationCode && grant != GrantClientCredentials && grant != GrantRefreshToken && grant != GrantDeviceCode && grant != GrantTokenExchange {
 		return TokenResponse{}, oauth.UnsupportedGrantType("grant_type is not supported")
 	}
 
@@ -367,6 +396,8 @@ func (s *Service) Token(ctx context.Context, authorization string, p oauth.Param
 		return s.refreshToken(ctx, client, p)
 	case GrantDeviceCode:
 		return s.deviceToken(ctx, client, p)
+	case GrantTokenExchange:
+		return s.tokenExchange(ctx, client, p)
 	default:
 		return s.clientCredentials(ctx, client, p)
 	}
@@ -394,9 +425,11 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	rec, err := s.store.AuthCodes().Consume(ctx, hashCode(code), now)
 	switch {
 	case errors.Is(err, oauth.ErrAlreadyConsumed):
-		// Replay: end the grant the code started, so tokens already issued
-		// from it stop working (RFC 9700 §4.14.2). A failed revocation is
-		// reported as a server error rather than the ordinary invalid_grant.
+		// RFC 9700 §2.1.1: a replayed code revokes the tokens already issued
+		// from it. revokeReplayedCode verifies the request could have redeemed
+		// the code before revoking, and combines the derived family/jti with
+		// the persisted grant id. A failed revocation is a server error, never
+		// a clean invalid_grant.
 		if rerr := s.revokeReplayedCode(ctx, client, code, redirectURI, verifier, now); rerr != nil {
 			return TokenResponse{}, rerr
 		}
@@ -428,7 +461,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, true, rec.GrantID, "")
+	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, true, rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash))
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -444,29 +477,45 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	return resp, nil
 }
 
-// revokeReplayedCode ends the grant behind an already-consumed code. A code
-// that predates grant linking carries no grant id and has nothing to revoke.
-// Only a request that could itself have redeemed the code (same client,
-// redirect URI and PKCE verifier) ends the grant; any other request just gets
-// the ordinary invalid_grant and leaves the grant untouched.
+// revokeReplayedCode ends the grant behind an already-consumed code. Only a
+// request that could itself have redeemed the code (same client, redirect URI
+// and PKCE verifier) ends the grant; any other request just gets the ordinary
+// invalid_grant and leaves the grant untouched.
+//
+// Two complementary links are revoked in one transaction: the family and jti
+// derived from the code hash (works for codes predating grant linkage and
+// tombstones a jti not yet persisted, closing the issuance/replay race) and
+// the persisted grant id (revokes every access token issued under the grant
+// and marks it revoked so later tokens are dead on arrival).
 func (s *Service) revokeReplayedCode(ctx context.Context, client oauth.Client, code, redirectURI, verifier string, now time.Time) error {
-	rec, err := s.store.AuthCodes().GetByHash(ctx, hashCode(code))
+	codeHash := hashCode(code)
+	rec, err := s.store.AuthCodes().GetByHash(ctx, codeHash)
 	switch {
 	case errors.Is(err, oauth.ErrNotFound):
+		// A code that never existed issued nothing, so nothing to revoke.
 		return nil
 	case err != nil:
 		return oauth.ServerError(err)
-	}
-	if rec.GrantID == "" {
-		return nil
 	}
 	if rec.ClientID != client.ID || rec.RedirectURI != redirectURI ||
 		rec.CodeChallengeMethod != oauth.MethodS256 || !oauth.VerifyS256(rec.CodeChallenge, verifier) {
 		return nil
 	}
-	// A grant that issued a refresh token uses the grant id as its family id,
-	// so revoking the family and the grant's access tokens ends all of it.
-	if err := oauth.RevokeGrant(ctx, s.store, rec.GrantID, rec.GrantID, now); err != nil {
+	err = s.store.WithTx(ctx, func(ctx context.Context, tx oauth.Repositories) error {
+		if _, err := tx.RefreshTokens().RevokeFamily(ctx, codeFamilyID(codeHash), now); err != nil {
+			return err
+		}
+		if _, err := tx.AccessTokens().Revoke(ctx, codeJTI(codeHash), now); err != nil {
+			return err
+		}
+		if rec.GrantID != "" {
+			if _, err := tx.AccessTokens().RevokeByGrant(ctx, rec.GrantID, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return oauth.ServerError(err)
 	}
 	return nil
@@ -495,7 +544,7 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	return s.issueTokens(ctx, client, client.ID, scope, audience, false, "", "")
+	return s.issueTokens(ctx, client, client.ID, scope, audience, false, "", "", "")
 }
 
 // refreshToken handles grant_type=refresh_token (RFC 6749 §6): authenticates
@@ -567,21 +616,26 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	// revokes the whole lineage, including this new token (RFC 6819 §5.2.2.3 /
 	// RFC 9700 §2.1.5 cascade revocation).
 	// Tokens minted by a rotation stay in the grant of the rotated token. A
-	// record that predates grant linking falls back to its family id.
+	// record that predates grant linking falls back to its family id. The jti
+	// is fresh: only the code's own access token is tied to the code hash,
+	// and rotated descendants are killed by revoking the family.
 	grantID := rotated.GrantID
 	if grantID == "" {
 		grantID = rotated.FamilyID
 	}
-	return s.issueTokens(ctx, client, rec.UserID, scope, audience, true, grantID, rotated.FamilyID)
+	return s.issueTokens(ctx, client, rec.UserID, scope, audience, true, grantID, rotated.FamilyID, "")
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh
 // token. grantID links every minted token to its grant (empty starts a new
 // grant). familyID, when non-empty, is the rotation family the minted refresh
-// token joins; empty mints a fresh family whose id is the grant id. When the Service has a token.Service
-// it uses it for signed RFC 9068 access tokens; otherwise it falls back to the
-// legacy opaque placeholder so the pre-lifecycle contract tests keep passing.
-func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience string, withRefresh bool, grantID, familyID string) (TokenResponse, error) {
+// token joins; empty mints a fresh family whose id is the grant id. jti, when
+// non-empty, is the access token id derived from the grant (so a replay can
+// revoke it without extra storage); empty lets token.Service mint one. When
+// the Service has a token.Service it uses it for signed RFC 9068 access tokens;
+// otherwise it falls back to the legacy opaque placeholder so the pre-lifecycle
+// contract tests keep passing.
+func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience string, withRefresh bool, grantID, familyID, jti string) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
 	if grantID == "" {
 		var err error
@@ -591,7 +645,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if s.tokens != nil {
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: oauth.DPoPKey(ctx)})
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: oauth.DPoPKey(ctx), JTI: jti})
 		if err != nil {
 			return TokenResponse{}, err
 		}
