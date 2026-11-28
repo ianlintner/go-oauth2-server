@@ -193,11 +193,16 @@ func AudienceClaim(claims map[string]any) []string {
 	}
 }
 
+// ipLookup is injectable so tests can exercise the SSRF guard with a fixed
+// DNS answer instead of depending on the host resolver.
+type ipLookup func(context.Context, string) ([]net.IPAddr, error)
+
 // Cache is a bounded, TTL-based JWKS cache. One instance should be shared by
 // all handlers of a server.
 type Cache struct {
 	client        *http.Client
 	allowLoopback bool // test-only escape hatch, mirrors jwks_cache.rs
+	lookupIP      ipLookup
 	mu            sync.Mutex
 	entries       map[string]cacheEntry
 }
@@ -220,6 +225,7 @@ func NewCache(base *http.Client, allowLoopbackForTests bool) *Cache {
 	c := &Cache{
 		client:        &http.Client{Transport: transport, Timeout: fetchTimeout},
 		allowLoopback: allowLoopbackForTests,
+		lookupIP:      net.DefaultResolver.LookupIPAddr,
 		entries:       make(map[string]cacheEntry),
 	}
 	transport.DialContext = c.dialContext()
@@ -247,17 +253,23 @@ func (c *Cache) dialContext() func(context.Context, string, string) (net.Conn, e
 		if err != nil {
 			return nil, err
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, strings.TrimSuffix(host, "."))
+		ips, err := c.lookupIP(ctx, strings.TrimSuffix(host, "."))
 		if err != nil {
 			return nil, fmt.Errorf("JWKS host resolution failed")
 		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("JWKS host has no addresses")
+		}
+		// Every resolved address must be public: a name that answers with both
+		// a public and a private address must not be used to reach internal
+		// services, and dialling a pinned address prevents a DNS rebinding
+		// race between validation and connection setup.
 		for _, ip := range ips {
 			if !c.ipAllowed(ip.IP) {
 				return nil, fmt.Errorf("JWKS host resolves to a non-public address")
 			}
-			return d.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
 		}
-		return nil, fmt.Errorf("JWKS host has no addresses")
+		return d.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 	}
 }
 

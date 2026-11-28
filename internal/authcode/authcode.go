@@ -42,7 +42,7 @@ const (
 	GrantAuthorizationCode = "authorization_code"
 	GrantClientCredentials = "client_credentials"
 	GrantRefreshToken      = "refresh_token"
-	GrantJWTBearer         = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	GrantJWTBearer         = "urn:ietf:params:oauth:grant-type:jwt-bearer" // #nosec G101 -- public RFC 7523 URN, not a credential
 
 	MethodBasic = "client_secret_basic"
 	MethodPost  = "client_secret_post"

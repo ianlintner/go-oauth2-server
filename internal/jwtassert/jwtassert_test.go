@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +140,27 @@ func TestFetchCachesJWKSAndRejectsInsecureURI(t *testing.T) {
 	strict := NewCache(srv.Client(), false)
 	if _, err := strict.Fetch(ctx, srv.URL+"/jwks"); err == nil {
 		t.Fatal("accepted loopback JWKS URI without the test-only flag")
+	}
+}
+
+func TestDialContextRejectsWhenAnyResolvedAddressIsNonPublic(t *testing.T) {
+	cache := NewCache(nil, false)
+	cache.lookupIP = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP("192.0.2.10")}, // public from Go's perspective (TEST-NET-1)
+			{IP: net.ParseIP("10.0.0.5")},   // RFC 1918 private
+		}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	conn, err := cache.dialContext()(ctx, "tcp", "issuer.example:443")
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if err == nil {
+		t.Fatal("dialled a host whose DNS answer included a private address")
+	}
+	if !strings.Contains(err.Error(), "non-public") {
+		t.Fatalf("error = %q, want the non-public-address rejection", err)
 	}
 }
