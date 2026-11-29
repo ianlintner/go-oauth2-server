@@ -81,7 +81,7 @@ func ServerConfig(certFile, keyFile string, clientCAs *x509.CertPool) (*tls.Conf
 
 // LoadCAFile reads a PEM CA bundle from path.
 func LoadCAFile(path string) (*x509.CertPool, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- gosec: operator-configured CA path
 	if err != nil {
 		return nil, fmt.Errorf("mtls: read client CA file: %w", err)
 	}

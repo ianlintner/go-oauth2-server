@@ -125,7 +125,7 @@ func WriteKeyPair(t testing.TB, dir string, l Leaf) (certFile, keyFile string) {
 func WriteCA(t testing.TB, dir string, c *CA) string {
 	t.Helper()
 	p := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(p, c.PEM, 0o644); err != nil {
+	if err := os.WriteFile(p, c.PEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p

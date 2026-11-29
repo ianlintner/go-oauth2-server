@@ -417,7 +417,7 @@ func validateCAFile(path string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("must be a regular file")
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- gosec: operator-configured CA path
 	if err != nil {
 		return errors.New("is not readable")
 	}
