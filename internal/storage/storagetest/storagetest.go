@@ -76,6 +76,8 @@ func sampleClient(id string) oauth.Client {
 		GrantTypes:   []string{"authorization_code", "refresh_token"},
 		// Non-empty so the contract proves the actor allow-list persists.
 		AllowedActors: []string{"actor-1", "actor-2"},
+		// Non-default so the contract proves the RFC 9101 flag persists.
+		RequireSignedRequestObject: true,
 	}
 }
 
@@ -85,14 +87,15 @@ func sampleUser(id, username string) oauth.User {
 
 func sampleCode(hash string) oauth.AuthorizationCode {
 	return oauth.AuthorizationCode{
-		CodeHash:            hash,
-		ClientID:            "client-a",
-		UserID:              "user-1",
-		RedirectURI:         "https://client.example/callback",
-		Scope:               "openid profile",
-		CodeChallenge:       "challenge-" + hash,
-		CodeChallengeMethod: "S256",
-		ExpiresAt:           ref.Add(time.Minute),
+		CodeHash:             hash,
+		ClientID:             "client-a",
+		UserID:               "user-1",
+		RedirectURI:          "https://client.example/callback",
+		Scope:                "openid profile",
+		CodeChallenge:        "challenge-" + hash,
+		CodeChallengeMethod:  "S256",
+		AuthorizationDetails: `[{"type":"payment_initiation"}]`,
+		ExpiresAt:            ref.Add(time.Minute),
 	}
 }
 
@@ -192,6 +195,7 @@ func assertClient(t *testing.T, got, want oauth.Client) {
 	t.Helper()
 	if got.ID != want.ID || got.Name != want.Name || got.SecretHash != want.SecretHash ||
 		got.AuthMethod != want.AuthMethod || got.Public != want.Public ||
+		got.RequireSignedRequestObject != want.RequireSignedRequestObject ||
 		!equalStrings(got.RedirectURIs, want.RedirectURIs) ||
 		!equalStrings(got.Scopes, want.Scopes) ||
 		!equalStrings(got.GrantTypes, want.GrantTypes) ||
@@ -265,7 +269,7 @@ func testAuthCodes(t *testing.T, f Factory) {
 		if got != (oauth.AuthorizationCode{
 			CodeHash: want.CodeHash, ClientID: want.ClientID, UserID: want.UserID, RedirectURI: want.RedirectURI,
 			Scope: want.Scope, CodeChallenge: want.CodeChallenge, CodeChallengeMethod: want.CodeChallengeMethod, Nonce: want.Nonce,
-			ExpiresAt: got.ExpiresAt,
+			AuthorizationDetails: want.AuthorizationDetails, ExpiresAt: got.ExpiresAt,
 		}) || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("code mismatch\n got: %+v\nwant: %+v", got, want)
 		}
@@ -364,6 +368,7 @@ func testRefreshTokens(t *testing.T, f Factory) {
 		s := newStore(t, f)
 		bound := sampleRefresh("bound", "fam-1")
 		bound.DPoPJKT = "jkt-thumbprint-1"
+		bound.AuthorizationDetails = `[{"type":"payment_initiation"}]`
 		unbound := sampleRefresh("unbound", "fam-2")
 		mustNoErr(t, s.RefreshTokens().Create(ctx, bound), "create bound")
 		mustNoErr(t, s.RefreshTokens().Create(ctx, unbound), "create unbound")
@@ -378,11 +383,14 @@ func testRefreshTokens(t *testing.T, f Factory) {
 		if got.DPoPJKT != "jkt-thumbprint-1" {
 			t.Fatalf("Rotate DPoPJKT = %q, want the stored thumbprint", got.DPoPJKT)
 		}
+		if got.AuthorizationDetails != bound.AuthorizationDetails {
+			t.Fatalf("Rotate AuthorizationDetails = %q, want %q", got.AuthorizationDetails, bound.AuthorizationDetails)
+		}
 		// The zero value means unbound and must not read back as anything else.
 		got, err = s.RefreshTokens().GetByHash(ctx, "unbound")
 		mustNoErr(t, err, "get unbound")
-		if got.DPoPJKT != "" {
-			t.Fatalf("unbound DPoPJKT = %q, want empty", got.DPoPJKT)
+		if got.DPoPJKT != "" || got.AuthorizationDetails != "" {
+			t.Fatalf("unbound DPoPJKT/AuthorizationDetails = %q/%q, want empty", got.DPoPJKT, got.AuthorizationDetails)
 		}
 	})
 

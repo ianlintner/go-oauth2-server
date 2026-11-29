@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +89,34 @@ func ValidateJWKS(raw string) (jose.JSONWebKeySet, error) {
 // Verify checks the JWS signature and the RFC 7523 §2 required claims. The
 // caller applies audience, issuer and subject policy after this call.
 func Verify(ctx context.Context, token string, source Source, algs []jose.SignatureAlgorithm, now time.Time) (Result, error) {
+	res, err := VerifySignature(ctx, token, source, algs, "JWT")
+	if err != nil {
+		return Result{}, err
+	}
+	claims := res.Claims
+	header := res.Header
+	for _, name := range []string{"iss", "sub", "aud", "exp", "iat", "jti"} {
+		if claims[name] == nil {
+			return Result{}, oauth.InvalidGrant(fmt.Sprintf("assertion validation failed: missing %s", name))
+		}
+	}
+	if exp, ok := number(claims["exp"]); !ok || !now.Before(time.Unix(exp, 0)) {
+		return Result{}, oauth.InvalidGrant("assertion validation failed: expired")
+	}
+	if iat, ok := number(claims["iat"]); !ok || time.Unix(iat, 0).After(now.Add(time.Minute)) {
+		return Result{}, oauth.InvalidGrant("assertion validation failed: iat is in the future")
+	}
+	if nbf, ok := number(claims["nbf"]); ok && time.Unix(nbf, 0).After(now.Add(time.Minute)) {
+		return Result{}, oauth.InvalidGrant("assertion validation failed: nbf is in the future")
+	}
+	return Result{Claims: claims, Header: header}, nil
+}
+
+// VerifySignature checks a compact JWS against source and returns its JSON
+// claims without applying any claim policy. A typ header, when present, must
+// be one of typs (compared case-insensitively). Errors are invalid_grant
+// unless the key source itself failed; callers remap as their RFC requires.
+func VerifySignature(ctx context.Context, token string, source Source, algs []jose.SignatureAlgorithm, typs ...string) (Result, error) {
 	jws, err := jose.ParseSignedCompact(token, algs)
 	if err != nil {
 		return Result{}, oauth.InvalidGrant("assertion validation failed: malformed JWS")
@@ -97,7 +126,8 @@ func Verify(ctx context.Context, token string, source Source, algs []jose.Signat
 	}
 	header := jws.Signatures[0].Header
 	if header.ExtraHeaders["typ"] != nil {
-		if typ, ok := header.ExtraHeaders["typ"].(string); ok && !strings.EqualFold(typ, "JWT") {
+		typ, ok := header.ExtraHeaders["typ"].(string)
+		if !ok || !slices.ContainsFunc(typs, func(t string) bool { return strings.EqualFold(t, typ) }) {
 			return Result{}, oauth.InvalidGrant("assertion validation failed: unexpected typ")
 		}
 	}
@@ -116,20 +146,6 @@ func Verify(ctx context.Context, token string, source Source, algs []jose.Signat
 	var claims map[string]any
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return Result{}, oauth.InvalidGrant("assertion validation failed: invalid claims")
-	}
-	for _, name := range []string{"iss", "sub", "aud", "exp", "iat", "jti"} {
-		if claims[name] == nil {
-			return Result{}, oauth.InvalidGrant(fmt.Sprintf("assertion validation failed: missing %s", name))
-		}
-	}
-	if exp, ok := number(claims["exp"]); !ok || !now.Before(time.Unix(exp, 0)) {
-		return Result{}, oauth.InvalidGrant("assertion validation failed: expired")
-	}
-	if iat, ok := number(claims["iat"]); !ok || time.Unix(iat, 0).After(now.Add(time.Minute)) {
-		return Result{}, oauth.InvalidGrant("assertion validation failed: iat is in the future")
-	}
-	if nbf, ok := number(claims["nbf"]); ok && time.Unix(nbf, 0).After(now.Add(time.Minute)) {
-		return Result{}, oauth.InvalidGrant("assertion validation failed: nbf is in the future")
 	}
 	return Result{Claims: claims, Header: header}, nil
 }
