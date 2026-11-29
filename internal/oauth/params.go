@@ -52,3 +52,16 @@ func (p Params) Has(name string) bool {
 	_, ok := p.v[name]
 	return ok
 }
+
+// ParamsFromMap builds Params from already-decoded values that cannot repeat
+// (the claims of a verified RFC 9101 request object). Empty values are
+// treated as omitted, as in ParseParams.
+func ParamsFromMap(m map[string]string) Params {
+	p := Params{v: make(map[string]string, len(m))}
+	for name, val := range m {
+		if val != "" {
+			p.v[name] = val
+		}
+	}
+	return p
+}

@@ -36,10 +36,10 @@ func TestMigrateAppliesEmbeddedSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 12 {
-		t.Fatalf("schema_migrations rows = %d, want 12 (re-open must not re-apply)", n)
+	if n != 14 {
+		t.Fatalf("schema_migrations rows = %d, want 14 (re-open must not re-apply)", n)
 	}
-	for _, table := range []string{"clients", "users", "auth_codes", "refresh_tokens", "refresh_families", "access_tokens", "device_codes", "pushed_requests", "dpop_replay", "approvals", "sessions"} {
+	for _, table := range []string{"clients", "users", "auth_codes", "refresh_tokens", "refresh_families", "access_tokens", "device_codes", "pushed_requests", "dpop_replay", "approvals", "sessions", "trusted_issuers", "jwt_replays"} {
 		var name string
 		if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name); err != nil {
 			t.Fatalf("table %s missing: %v", table, err)
@@ -131,7 +131,7 @@ func TestFamilyAgeMigrationBackfillsExistingFamilies(t *testing.T) {
 	beforeFamilyAge := fstest.MapFS{}
 	entries, _ := fs.ReadDir(sub, ".")
 	for _, e := range entries {
-		if e.Name() < "0012" {
+		if e.Name() < "0014" {
 			b, _ := fs.ReadFile(sub, e.Name())
 			beforeFamilyAge["migrations/"+e.Name()] = &fstest.MapFile{Data: b}
 		}

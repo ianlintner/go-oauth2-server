@@ -20,6 +20,11 @@ var (
 	ErrAlreadyConsumed = errors.New("storage: already consumed")
 )
 
+// MethodPrivateKeyJWT is RFC 7523 §2.2 client authentication. It lives here
+// so registration validators in every layer can name it without importing
+// authcode or jwtassert.
+const MethodPrivateKeyJWT = "private_key_jwt"
+
 // Client is a registered OAuth client. SecretHash is a password hash, never a
 // plaintext secret; it is empty for public clients.
 type Client struct {
@@ -39,6 +44,15 @@ type Client struct {
 	// tokens issued to, this client under RFC 8693 token exchange. Empty means
 	// no other client may.
 	AllowedActors []string
+	// JWKS is an inline public JWK set (RFC 7517) and JWKSURI is its remote
+	// counterpart. Exactly one is used by private_key_jwt authentication.
+	// Private JWK members are rejected at registration.
+	JWKS    string
+	JWKSURI string
+	// RequireSignedRequestObject is the RFC 9101 §10.5 client metadata: every
+	// authorization request of this client must use a signed request object
+	// (by value, or pushed through PAR).
+	RequireSignedRequestObject bool
 }
 
 // AllowsActor reports whether clientID is registered as an allowed actor.
@@ -76,8 +90,11 @@ type AuthorizationCode struct {
 	Nonce               string // OIDC nonce from the authorization request, "" if none
 	// Audience is the resource indicator the code was authorized for; "" for a
 	// record written before audiences existed.
-	Audience  string
-	ExpiresAt time.Time
+	Audience string
+	// AuthorizationDetails is the validated RFC 9396 authorization_details
+	// JSON array the code was authorized for; "" when none was requested.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 }
 
 // RefreshToken is one member of a rotation family. Only the token hash is
@@ -94,8 +111,11 @@ type RefreshToken struct {
 	// DPoPJKT is the RFC 7638 thumbprint of the DPoP proof key a public
 	// client's refresh token is bound to (RFC 9449 §5); "" means unbound.
 	// It is carried unchanged along a rotation family.
-	DPoPJKT   string
-	ExpiresAt time.Time
+	DPoPJKT string
+	// AuthorizationDetails is the RFC 9396 authorization_details JSON array
+	// granted to the family; it never widens on rotation. "" means none.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 	// FamilyCreatedAt is when the rotation family's first token was issued. It
 	// is copied to every member on rotation so the family's age cannot be
 	// reset. Zero for a record written before it was tracked.
@@ -157,8 +177,10 @@ type PushedRequest struct {
 	CodeChallenge string
 	Nonce         string
 	// Audience is the validated resource indicator, "" when none was pushed.
-	Audience  string
-	ExpiresAt time.Time
+	Audience string
+	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of
@@ -200,6 +222,57 @@ type UserRepository interface {
 	Create(ctx context.Context, u User) error
 	// GetByUsername returns ErrNotFound if absent.
 	GetByUsername(ctx context.Context, username string) (User, error)
+	// GetByID and GetByEmail back RFC 7523 subject mapping; both return
+	// ErrNotFound if absent.
+	GetByID(ctx context.Context, id string) (User, error)
+	GetByEmail(ctx context.Context, email string) (User, error)
+}
+
+// TrustedIssuer is a RFC 7523 JWT-bearer issuer. Lists are stored as JSON.
+type TrustedIssuer struct {
+	ID               string
+	Issuer           string
+	JWKSURI          string
+	AllowedAudiences []string
+	// SubjectMapping is "sub" (default) or "email".
+	SubjectMapping   string
+	JITProvision     bool
+	AllowedClientIDs []string
+	Enabled          bool
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// AllowsClient reports whether clientID may use this issuer; an empty list
+// permits any client, mirroring the reference implementation.
+func (ti TrustedIssuer) AllowsClient(clientID string) bool {
+	if len(ti.AllowedClientIDs) == 0 {
+		return true
+	}
+	for _, id := range ti.AllowedClientIDs {
+		if id == clientID {
+			return true
+		}
+	}
+	return false
+}
+
+type TrustedIssuerRepository interface {
+	// Put inserts or updates an issuer keyed by ID.
+	Put(ctx context.Context, ti TrustedIssuer) error
+	// Get returns ErrNotFound when the issuer URI is not registered.
+	Get(ctx context.Context, issuer string) (TrustedIssuer, error)
+	List(ctx context.Context) ([]TrustedIssuer, error)
+	// Delete removes an issuer by ID and returns ErrNotFound if absent.
+	Delete(ctx context.Context, id string) error
+}
+
+// JWTReplayRepository stores recorded jti values until their assertion
+// expires. Scope separates client assertions from issuer grants.
+type JWTReplayRepository interface {
+	// InsertIfAbsent returns ErrConflict when an unexpired entry exists. now
+	// is caller-supplied so expiration checks are deterministic in tests.
+	InsertIfAbsent(ctx context.Context, scope, jti string, now, expiresAt time.Time) error
 }
 
 // Session is a server-side record of one resource-owner login. ID is an opaque
@@ -327,6 +400,8 @@ type Repositories interface {
 	PushedRequests() PushedRequestRepository
 	Approvals() ApprovalRepository
 	Sessions() SessionRepository
+	TrustedIssuers() TrustedIssuerRepository
+	JWTReplays() JWTReplayRepository
 }
 
 // Store is the storage port every adapter (SQLite now, PostgreSQL later)

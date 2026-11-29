@@ -44,11 +44,10 @@ port="${CONFORMANCE_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind
 # free port. The runner only reaches the SUT through --base-url and never
 # follows a redirect, so the listen address and the issuer string are
 # independent here.
-# The one exception: the private_key_jwt fixture client (client-jwt) is dropped
-# because it needs client-assertion authentication and the jwt-bearer grant,
-# which this server does not implement and the claimed profiles do not use.
-awk '/^  # private_key_jwt client/ {skip=1} /^users:/ {skip=0} !skip' \
-  "$contract_dir/examples/seed.yaml" > "$work/seed.yaml"
+# The seed's private_key_jwt fixture is applied like any other client: the
+# contract's synthetic JWKS carries public key material only and is validated
+# by the same registration rules as a dynamically registered client.
+cp "$contract_dir/examples/seed.yaml" "$work/seed.yaml"
 issuer="$(sed -n 's/^issuer:[[:space:]]*//p' "$work/seed.yaml")"
 [ -n "$issuer" ] || { echo "seed.yaml has no issuer" >&2; exit 1; }
 

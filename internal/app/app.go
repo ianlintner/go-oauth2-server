@@ -19,6 +19,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/conformance"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/jwt"
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
@@ -143,6 +144,12 @@ func Run(ctx context.Context, opts Options) error {
 		Tokens:                 tokens,
 		MaxConcurrentHashes:    cfg.MaxConcurrentHashes,
 		AuthFailureLimit:       cfg.AuthFailureLimit,
+		Issuer:                 cfg.Issuer,
+		TokenEndpoint:          cfg.Issuer + "/oauth/token",
+		JWKSCache:              jwtassert.NewCache(nil, false),
+
+		AuthorizationDetailsTypes:  cfg.AuthorizationDetailsTypes,
+		RequireSignedRequestObject: cfg.RequireSignedRequestObject,
 	})
 	if err != nil {
 		closeListener()

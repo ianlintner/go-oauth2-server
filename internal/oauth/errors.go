@@ -36,6 +36,11 @@ const (
 	CodeInvalidRequestURI Code = "invalid_request_uri"
 	CodeInvalidTarget     Code = "invalid_target"
 
+	// RFC 9101 §6.2 request object error.
+	CodeInvalidRequestObject Code = "invalid_request_object"
+	// RFC 9396 §5 rich authorization request error.
+	CodeInvalidAuthorizationDetails Code = "invalid_authorization_details"
+
 	// RFC 9449 §5 DPoP error for a missing or invalid proof.
 	CodeInvalidDPoPProof Code = "invalid_dpop_proof"
 	// RFC 9449 §8 / §9: the proof lacks a current server-provided nonce.
@@ -161,6 +166,17 @@ func InvalidRequestURI(description string) *Error {
 // InvalidTarget builds an RFC 8707 §2 invalid_target error.
 func InvalidTarget(description string) *Error {
 	return newError(CodeInvalidTarget, description)
+}
+
+// InvalidRequestObject builds an RFC 9101 §6.2 invalid_request_object error.
+func InvalidRequestObject(description string) *Error {
+	return newError(CodeInvalidRequestObject, description)
+}
+
+// InvalidAuthorizationDetails builds an RFC 9396 §5
+// invalid_authorization_details error.
+func InvalidAuthorizationDetails(description string) *Error {
+	return newError(CodeInvalidAuthorizationDetails, description)
 }
 
 // InvalidRedirectURI builds an RFC 7591 invalid_redirect_uri error.

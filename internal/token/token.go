@@ -144,6 +144,10 @@ type IssueParams struct {
 	// Issue validates its shape and bounds its depth before signing it.
 	Act map[string]any
 
+	// AuthorizationDetails, when set, is a validated RFC 9396 JSON array
+	// carried as the authorization_details claim (RFC 9396 §9.1).
+	AuthorizationDetails string
+
 	// JTI, when set, is used as the token's unique id instead of a random
 	// one. The caller must guarantee it is unique (Issue fails on a
 	// collision); it exists so an issuer can derive the id from the grant
@@ -222,6 +226,13 @@ func (s *Service) Issue(ctx context.Context, p IssueParams) (AccessToken, error)
 		}
 		claims["act"] = p.Act
 	}
+	if p.AuthorizationDetails != "" {
+		var details []any
+		if err := json.Unmarshal([]byte(p.AuthorizationDetails), &details); err != nil || len(details) == 0 {
+			return AccessToken{}, oauth.ServerError(errors.New("token: malformed authorization_details"))
+		}
+		claims["authorization_details"] = details
+	}
 	value, err := s.signer.Sign(ctx, claims)
 	if err != nil {
 		return AccessToken{}, oauth.ServerError(err)
@@ -273,6 +284,9 @@ type TokenInfo struct {
 	JKT string
 	// Act is the RFC 8693 §4.1 delegation chain, or nil.
 	Act map[string]any
+	// AuthorizationDetails is the RFC 9396 §9.2 authorization_details array,
+	// or nil.
+	AuthorizationDetails []any
 }
 
 // VerifiedToken is the identity carried by a validated access token, for a
@@ -344,6 +358,7 @@ type claims struct {
 	Audience []string
 	JKT      string
 	Act      map[string]any
+	Details  []any
 	IssuedAt time.Time
 	Expires  time.Time
 }
@@ -424,6 +439,16 @@ func (s *Service) resolve(ctx context.Context, token string) (claims, error) {
 			return claims{}, errInvalidToken
 		}
 		c.Act = act
+	}
+
+	// authorization_details, when present, is the non-empty array this
+	// server signed (RFC 9396 §9.1).
+	if raw, present := m["authorization_details"]; present {
+		details, ok := raw.([]any)
+		if !ok || len(details) == 0 {
+			return claims{}, errInvalidToken
+		}
+		c.Details = details
 	}
 
 	iat, ok := numClaim(m["iat"])
@@ -539,19 +564,20 @@ func (s *Service) Introspect(ctx context.Context, token string) (TokenInfo, erro
 		tokenType = TokenTypeDPoP
 	}
 	return TokenInfo{
-		Active:    true,
-		Scope:     rec.Scope,
-		ClientID:  rec.ClientID,
-		Username:  rec.UserID,
-		Sub:       rec.UserID,
-		TokenType: tokenType,
-		JKT:       c.JKT,
-		Act:       c.Act,
-		JTI:       rec.JTI,
-		Issuer:    s.issuer,
-		Audience:  c.Audience,
-		ExpiresAt: rec.ExpiresAt.Unix(),
-		IssuedAt:  rec.IssuedAt.Unix(),
+		Active:               true,
+		Scope:                rec.Scope,
+		ClientID:             rec.ClientID,
+		Username:             rec.UserID,
+		Sub:                  rec.UserID,
+		TokenType:            tokenType,
+		JKT:                  c.JKT,
+		Act:                  c.Act,
+		AuthorizationDetails: c.Details,
+		JTI:                  rec.JTI,
+		Issuer:               s.issuer,
+		Audience:             c.Audience,
+		ExpiresAt:            rec.ExpiresAt.Unix(),
+		IssuedAt:             rec.IssuedAt.Unix(),
 	}, nil
 }
 

@@ -3,9 +3,11 @@ package authcode
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"strings"
 
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 )
@@ -17,16 +19,19 @@ import (
 // authorization endpoint. RFC 7592 management is not implemented.
 
 // RegistrationRequest is the subset of RFC 7591 §2 metadata this server
-// honors. Unrecognized members are ignored (RFC 7591 §2); understood but
-// unsupported ones (jwks, jwks_uri, software_statement) are rejected by the
-// HTTP layer.
+// honors. Unrecognized members are ignored (RFC 7591 §2); software_statement
+// is understood but unsupported and rejected by the HTTP layer. jwks and
+// jwks_uri are honored for private_key_jwt clients and validated before a
+// client record is created.
 type RegistrationRequest struct {
-	RedirectURIs            []string `json:"redirect_uris"`
-	ClientName              string   `json:"client_name"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	GrantTypes              []string `json:"grant_types"`
-	ResponseTypes           []string `json:"response_types"`
-	Scope                   string   `json:"scope"`
+	RedirectURIs            []string        `json:"redirect_uris"`
+	ClientName              string          `json:"client_name"`
+	TokenEndpointAuthMethod string          `json:"token_endpoint_auth_method"`
+	GrantTypes              []string        `json:"grant_types"`
+	ResponseTypes           []string        `json:"response_types"`
+	Scope                   string          `json:"scope"`
+	JWKS                    json.RawMessage `json:"jwks"`
+	JWKSURI                 string          `json:"jwks_uri"`
 }
 
 // RegistrationResponse is the RFC 7591 §3.2.1 response.
@@ -80,7 +85,7 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 		method = MethodBasic // RFC 7591 default is client_secret_basic
 	}
 	switch method {
-	case MethodBasic, MethodPost, "none":
+	case MethodBasic, MethodPost, "none", oauth.MethodPrivateKeyJWT:
 	default:
 		return RegistrationResponse{}, oauth.InvalidClientMetadata("token_endpoint_auth_method is not supported")
 	}
@@ -131,13 +136,18 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 		RedirectURIs: req.RedirectURIs,
 		Scopes:       scopes,
 		GrantTypes:   grants,
+		JWKS:         string(req.JWKS),
+		JWKSURI:      req.JWKSURI,
+	}
+	if err := jwtassert.ValidateClientRegistration(rec); err != nil {
+		return RegistrationResponse{}, err
 	}
 	resp := RegistrationResponse{
 		ClientID: rec.ID, RedirectURIs: rec.RedirectURIs, ClientName: rec.Name,
 		TokenEndpointAuthMethod: method, GrantTypes: grants, ResponseTypes: []string{"code"},
 		Scope: strings.Join(scopes, " "),
 	}
-	if !rec.Public {
+	if !rec.Public && method != oauth.MethodPrivateKeyJWT {
 		secRaw, err := s.rnd.Bytes(tokenBytes)
 		if err != nil {
 			return RegistrationResponse{}, oauth.ServerError(err)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -93,14 +94,14 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		h.authorizePushed(w, r, p)
 		return
 	}
-	client, redirectURI, err := h.svc.ResolveClient(r.Context(), p)
+	client, redirectURI, eff, fromObject, err := h.resolveFront(r.Context(), p)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	req, err := h.svc.ValidateRequest(client, redirectURI, p)
+	req, err := h.svc.ValidateAuthRequest(client, redirectURI, eff, fromObject)
 	if err != nil {
-		h.redirectError(w, r, redirectURI, p.Get("state"), err)
+		h.redirectError(w, r, redirectURI, eff.Get("state"), err)
 		return
 	}
 
@@ -126,7 +127,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// No code exists until the resource owner has approved this client for
 	// this scope (a stored approval, or the approval page).
-	if h.requireApproval(w, r, user, req.Client.ID, req.Scope, canonicalQuery(p), redirectURI, req.State) {
+	if h.requireApproval(w, r, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State) {
 		return
 	}
 
@@ -138,6 +139,26 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	h.redirect(w, redirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
 }
 
+// resolveFront performs the non-redirectable checks of a front-channel
+// authorization request. A request object passed by value is verified first
+// and its claims replace every other query parameter (RFC 9101 §6.3); the
+// returned parameters are the ones the request must be processed with, and
+// fromObject reports that they came from a verified request object.
+func (h *oauthHandlers) resolveFront(ctx context.Context, p oauth.Params) (client oauth.Client, redirectURI string, eff oauth.Params, fromObject bool, err error) {
+	eff = p
+	if p.Has("request") {
+		if eff, err = h.svc.RequestObjectParams(ctx, p); err != nil {
+			return oauth.Client{}, "", oauth.Params{}, false, err
+		}
+		fromObject = true
+	}
+	client, redirectURI, err = h.svc.ResolveClient(ctx, eff)
+	if err != nil {
+		return oauth.Client{}, "", oauth.Params{}, false, err
+	}
+	return client, redirectURI, eff, fromObject, nil
+}
+
 // authorizePushed handles /oauth/authorize?client_id=..&request_uri=.. (RFC
 // 9126 §4). Every failure is shown to the resource owner, never redirected:
 // the pushed redirect URI is untrusted until the request is proven to belong
@@ -145,7 +166,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 // is signed in, so the login detour does not burn it.
 func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, p oauth.Params) {
 	if p.Has("request") {
-		h.fail(w, r, oauth.InvalidRequest("request objects are not supported"))
+		h.fail(w, r, oauth.InvalidRequest("request and request_uri must not both be used"))
 		return
 	}
 	clientID, requestURI := p.Get("client_id"), p.Get("request_uri")
@@ -178,7 +199,7 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	if h.requireApproval(w, r, user, pre.Client.ID, pre.Scope, url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode(), "", "") {
+	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode(), "", "") {
 		return
 	}
 	req, err := h.svc.RedeemPushed(r.Context(), clientID, requestURI)
@@ -270,6 +291,7 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
+	"authorization_details",
 }
 
 // ---- POST /oauth/token ----
@@ -361,13 +383,20 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		"revocation_endpoint":                            base + "/oauth/revoke",
 		"jwks_uri":                                       base + "/.well-known/jwks.json",
 		"response_types_supported":                       []string{"code"},
-		"grant_types_supported":                          []string{authcode.GrantAuthorizationCode, authcode.GrantRefreshToken, authcode.GrantClientCredentials},
+		"grant_types_supported":                          []string{authcode.GrantAuthorizationCode, authcode.GrantRefreshToken, authcode.GrantClientCredentials, authcode.GrantJWTBearer},
 		"code_challenge_methods_supported":               []string{oauth.MethodS256},
-		"token_endpoint_auth_methods_supported":          []string{authcode.MethodBasic, authcode.MethodPost, "none"},
+		"token_endpoint_auth_methods_supported":          []string{authcode.MethodBasic, authcode.MethodPost, authcode.MethodPrivateKeyJWT, "none"},
 		"introspection_endpoint_auth_methods_supported":  []string{authcode.MethodBasic, authcode.MethodPost, "none"},
 		"revocation_endpoint_auth_methods_supported":     []string{authcode.MethodBasic, authcode.MethodPost, "none"},
 		"authorization_response_iss_parameter_supported": true,
 		"pushed_authorization_request_endpoint":          base + "/oauth/par",
+		// RFC 9101 §10.1 / RFC 9126 §5 and RFC 9396 §10.
+		"request_parameter_supported":                 true,
+		"request_uri_parameter_supported":             true,
+		"require_request_uri_registration":            true,
+		"request_object_signing_alg_values_supported": authcode.RequestObjectSigningAlgs(),
+		"require_signed_request_object":               h.svc.RequireSignedRequestObject(),
+		"authorization_details_types_supported":       h.svc.AuthorizationDetailsTypes(),
 	}
 	if h.tokens != nil {
 		// RFC 8693 exchange validates tokens through the token service, so it

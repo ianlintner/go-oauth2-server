@@ -9,6 +9,7 @@ package conformance
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"gopkg.in/yaml.v3"
@@ -40,15 +42,17 @@ type SigningKey struct {
 
 // Client is a seeded client.
 type Client struct {
-	ClientID                string   `yaml:"client_id"`
-	Name                    *string  `yaml:"name"`
-	ClientSecret            string   `yaml:"client_secret"`
-	TokenEndpointAuthMethod string   `yaml:"token_endpoint_auth_method"`
-	Public                  bool     `yaml:"public"`
-	RedirectURIs            []string `yaml:"redirect_uris"`
-	Scopes                  []string `yaml:"scopes"`
-	GrantTypes              []string `yaml:"grant_types"`
-	AllowedActors           []string `yaml:"allowed_actors"`
+	ClientID                string         `yaml:"client_id"`
+	Name                    *string        `yaml:"name"`
+	ClientSecret            string         `yaml:"client_secret"`
+	TokenEndpointAuthMethod string         `yaml:"token_endpoint_auth_method"`
+	Public                  bool           `yaml:"public"`
+	RedirectURIs            []string       `yaml:"redirect_uris"`
+	Scopes                  []string       `yaml:"scopes"`
+	GrantTypes              []string       `yaml:"grant_types"`
+	AllowedActors           []string       `yaml:"allowed_actors"`
+	JWKS                    map[string]any `yaml:"jwks"`
+	JWKSURI                 string         `yaml:"jwks_uri"`
 }
 
 // User is a seeded resource owner.
@@ -74,6 +78,7 @@ var validGrantTypes = map[string]bool{
 	"client_credentials": true,
 	"urn:ietf:params:oauth:grant-type:device_code":    true,
 	"urn:ietf:params:oauth:grant-type:token-exchange": true,
+	"urn:ietf:params:oauth:grant-type:jwt-bearer":     true,
 }
 
 // LoadSeed reads and validates the seed file at path (YAML or JSON). It
@@ -198,9 +203,9 @@ func (c Client) validate() error {
 	}
 
 	switch c.TokenEndpointAuthMethod {
-	case "", "none", "client_secret_basic", "client_secret_post":
+	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT:
 	default:
-		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic or client_secret_post", c.TokenEndpointAuthMethod)
+		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post or private_key_jwt", c.TokenEndpointAuthMethod)
 	}
 
 	if c.Public {
@@ -218,6 +223,22 @@ func (c Client) validate() error {
 	// "confidential" client or a secret nothing will check.
 	method := c.TokenEndpointAuthMethod
 	switch {
+	case method == oauth.MethodPrivateKeyJWT:
+		if c.ClientSecret != "" {
+			return errors.New("private_key_jwt client must not have a client_secret")
+		}
+		if len(c.JWKS) == 0 && c.JWKSURI == "" {
+			return errors.New("private_key_jwt requires jwks or jwks_uri")
+		}
+		raw, err := json.Marshal(c.JWKS)
+		if err != nil {
+			return fmt.Errorf("encode jwks: %w", err)
+		}
+		if err := jwtassert.ValidateClientRegistration(oauth.Client{
+			AuthMethod: method, JWKS: string(raw), JWKSURI: c.JWKSURI,
+		}); err != nil {
+			return fmt.Errorf("private_key_jwt client metadata: %w", err)
+		}
 	case method == "client_secret_basic" || method == "client_secret_post":
 		if c.ClientSecret == "" {
 			return fmt.Errorf("token_endpoint_auth_method %s requires client_secret", method)
@@ -279,6 +300,14 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 			if rec.AuthMethod == "" {
 				rec.AuthMethod = "none"
 			}
+			if len(c.JWKS) > 0 {
+				raw, err := json.Marshal(c.JWKS)
+				if err != nil {
+					return fmt.Errorf("seed client %q jwks: %w", c.ClientID, err)
+				}
+				rec.JWKS = string(raw)
+			}
+			rec.JWKSURI = c.JWKSURI
 			if c.ClientSecret != "" {
 				h, err := secret.Hash(rnd, c.ClientSecret)
 				if err != nil {
