@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -112,6 +113,15 @@ type Config struct {
 	JWKSCache     *jwtassert.Cache
 	Issuer        string
 	TokenEndpoint string
+
+	// AuthorizationDetailsTypes are the RFC 9396 types accepted in addition
+	// to DefaultAuthorizationDetailsType.
+	AuthorizationDetailsTypes []string
+
+	// RequireSignedRequestObject is the RFC 9101 §10.5 server-wide policy:
+	// when true every authorization request must use a signed request
+	// object, whatever the client's own metadata says.
+	RequireSignedRequestObject bool
 }
 
 // Service is the authorization-code engine.
@@ -131,6 +141,9 @@ type Service struct {
 	jwksCache     *jwtassert.Cache
 	issuer        string
 	tokenEndpoint string
+
+	rarTypes      []string
+	requireSigned bool
 
 	// failures rate-limits failed device user-code entry per signed-in user.
 	failures failureLimiter
@@ -166,6 +179,8 @@ func New(cfg Config) (*Service, error) {
 		jwksCache:          cfg.JWKSCache,
 		issuer:             cfg.Issuer,
 		tokenEndpoint:      cfg.TokenEndpoint,
+		rarTypes:           supportedRARTypes(cfg.AuthorizationDetailsTypes),
+		requireSigned:      cfg.RequireSignedRequestObject,
 	}
 	if s.maxDelegationDepth <= 0 {
 		s.maxDelegationDepth = DefaultMaxDelegationDepth
@@ -210,6 +225,8 @@ type AuthRequest struct {
 	CodeChallenge string
 	Nonce         string // OIDC nonce, echoed in the id_token
 	Audience      string // validated RFC 8707 resource, "" when none was requested
+	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
+	AuthorizationDetails string
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -223,6 +240,9 @@ type TokenResponse struct {
 	// IssuedTokenType is the RFC 8693 §2.2.1 token-type URN of the issued
 	// token; set only by the token-exchange grant.
 	IssuedTokenType string `json:"issued_token_type,omitempty"`
+	// AuthorizationDetails are the RFC 9396 §7 details granted to the access
+	// token.
+	AuthorizationDetails json.RawMessage `json:"authorization_details,omitempty"`
 }
 
 // ---- authorization endpoint ----
@@ -258,9 +278,18 @@ func (s *Service) ResolveClient(ctx context.Context, p oauth.Params) (oauth.Clie
 	return c, uri, nil
 }
 
-// ValidateRequest checks the remaining authorization parameters. Its errors
-// are safe to deliver through the (already validated) redirect URI.
+// ValidateRequest checks the remaining authorization parameters of a plain
+// (query-string) authorization request. Its errors are safe to deliver
+// through the (already validated) redirect URI.
 func (s *Service) ValidateRequest(c oauth.Client, redirectURI string, p oauth.Params) (AuthRequest, error) {
+	return s.ValidateAuthRequest(c, redirectURI, p, false)
+}
+
+// ValidateAuthRequest is ValidateRequest for parameters that may come from a
+// verified request object (fromObject, see RequestObjectParams). A client or
+// server requiring signed request objects (RFC 9101 §10.5) refuses any other
+// request.
+func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oauth.Params, fromObject bool) (AuthRequest, error) {
 	switch rt := p.Get("response_type"); rt {
 	case "":
 		return AuthRequest{}, oauth.InvalidRequest("response_type is required")
@@ -270,12 +299,15 @@ func (s *Service) ValidateRequest(c oauth.Client, redirectURI string, p oauth.Pa
 		// supported; nothing but a code is ever returned in a redirect.
 		return AuthRequest{}, oauth.UnsupportedResponseType("only response_type=code is supported")
 	}
-	// Signed or by-reference request objects are not implemented. Ignoring
-	// them would let a client believe its protected parameters were honored.
-	// (A pushed request_uri is resolved by the handler before this runs and
-	// never reaches it: see RedeemPushed.)
+	// A request object is resolved (RequestObjectParams) and a pushed
+	// request_uri redeemed (RedeemPushed) before this runs; the parameters
+	// reaching here never carry either, and an unresolved one is refused
+	// rather than ignored.
 	if p.Has("request") || p.Has("request_uri") {
-		return AuthRequest{}, oauth.InvalidRequest("request objects are not supported")
+		return AuthRequest{}, oauth.InvalidRequest("request and request_uri must be resolved first")
+	}
+	if !fromObject && s.signedObjectRequired(c) {
+		return AuthRequest{}, oauth.InvalidRequest("this client must use a signed request object")
 	}
 	if !grantAllowed(c, GrantAuthorizationCode) {
 		return AuthRequest{}, oauth.UnauthorizedClient("client may not use the authorization code grant")
@@ -304,9 +336,14 @@ func (s *Service) ValidateRequest(c oauth.Client, redirectURI string, p oauth.Pa
 	if err != nil {
 		return AuthRequest{}, err
 	}
+	details, err := s.parseAuthorizationDetails(p.Get("authorization_details"))
+	if err != nil {
+		return AuthRequest{}, err
+	}
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
+		AuthorizationDetails: details,
 	}, nil
 }
 
@@ -320,16 +357,17 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 	}
 	code := base64.RawURLEncoding.EncodeToString(raw)
 	rec := oauth.AuthorizationCode{
-		CodeHash:            hashCode(code),
-		ClientID:            req.Client.ID,
-		UserID:              userID,
-		RedirectURI:         req.RedirectURI,
-		Scope:               req.Scope,
-		CodeChallenge:       req.CodeChallenge,
-		CodeChallengeMethod: oauth.MethodS256,
-		Nonce:               req.Nonce,
-		Audience:            req.Audience,
-		ExpiresAt:           s.clock.Now().Add(s.codeTTL),
+		CodeHash:             hashCode(code),
+		ClientID:             req.Client.ID,
+		UserID:               userID,
+		RedirectURI:          req.RedirectURI,
+		Scope:                req.Scope,
+		CodeChallenge:        req.CodeChallenge,
+		CodeChallengeMethod:  oauth.MethodS256,
+		Nonce:                req.Nonce,
+		Audience:             req.Audience,
+		AuthorizationDetails: req.AuthorizationDetails,
+		ExpiresAt:            s.clock.Now().Add(s.codeTTL),
 	}
 	if err := s.store.AuthCodes().Create(ctx, rec); err != nil {
 		return "", oauth.ServerError(err)
@@ -390,6 +428,13 @@ func (s *Service) Token(ctx context.Context, authorization string, p oauth.Param
 	client, err := s.authenticateClient(ctx, authorization, p)
 	if err != nil {
 		return TokenResponse{}, err
+	}
+	// RFC 9396 is implemented for the code, refresh and client-credentials
+	// grants. Elsewhere the parameter is refused rather than ignored, so a
+	// client never believes a limit it asked for was applied (token exchange
+	// refuses it itself, see tokenExchange).
+	if p.Has("authorization_details") && (grant == GrantDeviceCode || grant == GrantJWTBearer) {
+		return TokenResponse{}, oauth.InvalidAuthorizationDetails("authorization_details are not supported for this grant type")
 	}
 	if !grantAllowed(client, grant) {
 		return TokenResponse{}, oauth.UnauthorizedClient("client may not use this grant type")
@@ -482,7 +527,11 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, true, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash))
+	details, err := s.boundAuthorizationDetails(rec.AuthorizationDetails, p.Get("authorization_details"))
+	if err != nil {
+		return TokenResponse{}, err
+	}
+	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, true, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash))
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -521,7 +570,11 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	return s.issueTokens(ctx, client, client.ID, scope, audience, false, "", "")
+	details, err := s.parseAuthorizationDetails(p.Get("authorization_details"))
+	if err != nil {
+		return TokenResponse{}, err
+	}
+	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "")
 }
 
 // refreshToken handles grant_type=refresh_token (RFC 6749 §6): authenticates
@@ -570,6 +623,12 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 		return TokenResponse{}, err
 	}
 
+	// RFC 9396 §6.2: authorization_details never widen along a family.
+	details, err := s.boundAuthorizationDetails(rec.AuthorizationDetails, p.Get("authorization_details"))
+	if err != nil {
+		return TokenResponse{}, err
+	}
+
 	// RFC 9449 §5: a public client's refresh token is bound to the proof key
 	// it was issued for. Checked before rotation so a thief with the token
 	// but not the key cannot burn the legitimate token. A token with no
@@ -592,7 +651,7 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	// The replacement shares the rotated token's family so a replayed member
 	// revokes the whole lineage, including this new token (RFC 6819 §5.2.2.3 /
 	// RFC 9700 §2.1.5 cascade revocation).
-	return s.issueTokens(ctx, client, rec.UserID, scope, audience, true, rotated.FamilyID, "")
+	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, rotated.FamilyID, "")
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh
@@ -600,11 +659,14 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 // token joins (empty mints a fresh family). When the Service has a token.Service
 // it uses it for signed RFC 9068 access tokens; otherwise it falls back to the
 // legacy opaque placeholder so the pre-lifecycle contract tests keep passing.
-func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience string, withRefresh bool, familyID, jti string) (TokenResponse, error) {
+func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, familyID, jti string) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
+	if details != "" {
+		resp.AuthorizationDetails = json.RawMessage(details)
+	}
 
 	if s.tokens != nil {
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, JKT: oauth.DPoPKey(ctx), JTI: jti})
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, JKT: oauth.DPoPKey(ctx), JTI: jti, AuthorizationDetails: details})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -621,7 +683,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if withRefresh {
-		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, familyID)
+		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, familyID)
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -634,7 +696,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 // When familyID is non-empty the token joins that existing rotation family
 // (used on rotation so a replay revokes the whole lineage); otherwise a fresh
 // family is minted (a new grant lineage).
-func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, familyID string) (string, error) {
+func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, familyID string) (string, error) {
 	raw, err := s.rnd.Bytes(tokenBytes)
 	if err != nil {
 		return "", oauth.ServerError(err)
@@ -655,14 +717,15 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 		jkt = oauth.DPoPKey(ctx)
 	}
 	rec := oauth.RefreshToken{
-		TokenHash: hashToken(value),
-		FamilyID:  familyID,
-		ClientID:  client.ID,
-		DPoPJKT:   jkt,
-		UserID:    userID,
-		Scope:     scope,
-		Audience:  audience,
-		ExpiresAt: s.clock.Now().Add(s.refreshTTL),
+		TokenHash:            hashToken(value),
+		FamilyID:             familyID,
+		ClientID:             client.ID,
+		DPoPJKT:              jkt,
+		UserID:               userID,
+		Scope:                scope,
+		Audience:             audience,
+		AuthorizationDetails: details,
+		ExpiresAt:            s.clock.Now().Add(s.refreshTTL),
 	}
 	if err := s.store.RefreshTokens().Create(ctx, rec); err != nil {
 		return "", oauth.ServerError(err)
