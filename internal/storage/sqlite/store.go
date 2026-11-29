@@ -14,6 +14,7 @@ import (
 
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
+	"github.com/ianlintner/go-oauth2-server/internal/storage/jwtstate"
 	sqlitedrv "modernc.org/sqlite"
 )
 
@@ -127,6 +128,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(context.Context, oauth.Repos
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 type repos struct {
@@ -139,6 +141,8 @@ type repos struct {
 	pushed  *pushedRepo
 	approve *approvalRepo
 	session *sessionRepo
+	trusted *jwtstate.TrustedIssuerRepo
+	replays *jwtstate.JWTReplayRepo
 }
 
 func newRepos(db execer) repos {
@@ -152,6 +156,8 @@ func newRepos(db execer) repos {
 		pushed:  &pushedRepo{db},
 		approve: &approvalRepo{db},
 		session: &sessionRepo{db},
+		trusted: jwtstate.NewTrustedIssuerRepo(db, createErr),
+		replays: jwtstate.NewJWTReplayRepo(db),
 	}
 }
 
@@ -163,6 +169,10 @@ func (r repos) PushedRequests() oauth.PushedRequestRepository { return r.pushed 
 
 // Sessions returns the resource-owner session repository.
 func (r repos) Sessions() oauth.SessionRepository { return r.session }
+
+// TrustedIssuers and JWTReplays back RFC 7523 assertions.
+func (r repos) TrustedIssuers() oauth.TrustedIssuerRepository { return r.trusted }
+func (r repos) JWTReplays() oauth.JWTReplayRepository         { return r.replays }
 
 // Clients returns the client repository.
 func (r repos) Clients() oauth.ClientRepository { return r.clients }
