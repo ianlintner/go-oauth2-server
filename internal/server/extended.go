@@ -297,7 +297,7 @@ func (h *oauthHandlers) par(w http.ResponseWriter, r *http.Request) {
 // so a client never believes key material or a signed statement was honored.
 // Members the server does not recognize at all are ignored (RFC 7591 §2).
 var unsupportedRegistrationFields = map[string]bool{
-	"jwks": true, "jwks_uri": true, "software_statement": true,
+	"software_statement": true,
 }
 
 func (h *oauthHandlers) register(w http.ResponseWriter, r *http.Request) {

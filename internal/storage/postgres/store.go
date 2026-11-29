@@ -10,6 +10,7 @@ import (
 
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
+	"github.com/ianlintner/go-oauth2-server/internal/storage/jwtstate"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -87,6 +88,7 @@ func bind(query string) string {
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 type repos struct {
 	clients *clientRepo
@@ -98,6 +100,8 @@ type repos struct {
 	pushed  *pushedRepo
 	approve *approvalRepo
 	session *sessionRepo
+	trusted *jwtstate.TrustedIssuerRepo
+	replays *jwtstate.JWTReplayRepo
 }
 
 func newRepos(db execer) repos {
@@ -106,6 +110,8 @@ func newRepos(db execer) repos {
 		refresh: &refreshRepo{db}, access: &accessTokenRepo{db}, device: &deviceRepo{db}, pushed: &pushedRepo{db},
 		approve: &approvalRepo{db},
 		session: &sessionRepo{db},
+		trusted: jwtstate.NewTrustedIssuerRepo(db, createErr),
+		replays: jwtstate.NewJWTReplayRepo(db),
 	}
 }
 func (r repos) Clients() oauth.ClientRepository               { return r.clients }
@@ -116,6 +122,8 @@ func (r repos) AccessTokens() oauth.AccessTokenRepository     { return r.access 
 func (r repos) DeviceCodes() oauth.DeviceCodeRepository       { return r.device }
 func (r repos) PushedRequests() oauth.PushedRequestRepository { return r.pushed }
 func (r repos) Sessions() oauth.SessionRepository             { return r.session }
+func (r repos) TrustedIssuers() oauth.TrustedIssuerRepository { return r.trusted }
+func (r repos) JWTReplays() oauth.JWTReplayRepository         { return r.replays }
 
 // txBeginner is implemented by the pool-bound execer, so a repository that is
 // not already inside a transaction can open one for a multi-statement operation.
@@ -133,6 +141,9 @@ func (d rebindDB) ExecContext(c context.Context, q string, a ...any) (sql.Result
 func (d rebindDB) QueryRowContext(c context.Context, q string, a ...any) *sql.Row {
 	return d.DB.QueryRowContext(c, bind(q), a...)
 }
+func (d rebindDB) QueryContext(c context.Context, q string, a ...any) (*sql.Rows, error) {
+	return d.DB.QueryContext(c, bind(q), a...)
+}
 
 type rebindTx struct{ *sql.Tx }
 
@@ -141,6 +152,9 @@ func (d rebindTx) ExecContext(c context.Context, q string, a ...any) (sql.Result
 }
 func (d rebindTx) QueryRowContext(c context.Context, q string, a ...any) *sql.Row {
 	return d.Tx.QueryRowContext(c, bind(q), a...)
+}
+func (d rebindTx) QueryContext(c context.Context, q string, a ...any) (*sql.Rows, error) {
+	return d.Tx.QueryContext(c, bind(q), a...)
 }
 
 func createErr(err error) error {

@@ -403,25 +403,24 @@ func TestExchangeSenderConstrainedSubjectNeedsMatchingProof(t *testing.T) {
 	}
 }
 
-func TestDiscoveryAdvertisesTokenExchange(t *testing.T) {
+func TestDiscoveryAdvertisesImplementedGrantTypes(t *testing.T) {
 	e := newExchangeEnv(t)
 	m := jsonBody(t, e.get("/.well-known/oauth-authorization-server"))
-	found := false
+	grants := map[any]bool{}
 	for _, g := range m["grant_types_supported"].([]any) {
-		if g == grantExchange {
-			found = true
-		}
-		if g == "urn:ietf:params:oauth:grant-type:jwt-bearer" {
-			t.Fatalf("jwt-bearer advertised but not implemented: %v", m["grant_types_supported"])
+		grants[g] = true
+	}
+	for _, want := range []string{grantExchange, "urn:ietf:params:oauth:grant-type:jwt-bearer"} {
+		if !grants[want] {
+			t.Fatalf("%s not advertised: %v", want, m["grant_types_supported"])
 		}
 	}
-	if !found {
-		t.Fatalf("token-exchange not advertised: %v", m["grant_types_supported"])
-	}
+	methods := map[any]bool{}
 	for _, a := range m["token_endpoint_auth_methods_supported"].([]any) {
-		if a == "private_key_jwt" {
-			t.Fatalf("private_key_jwt advertised but not implemented")
-		}
+		methods[a] = true
+	}
+	if !methods["private_key_jwt"] {
+		t.Fatalf("private_key_jwt not advertised: %v", m["token_endpoint_auth_methods_supported"])
 	}
 }
 

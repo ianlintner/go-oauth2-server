@@ -39,6 +39,7 @@ func Run(t *testing.T, f Factory) {
 	}{
 		{"Clients", testClients},
 		{"Users", testUsers},
+		{"JWTBearerState", testJWTBearer},
 		{"AuthCodes", testAuthCodes},
 		{"RefreshTokens", testRefreshTokens},
 		{"AccessTokens", testAccessTokens},
