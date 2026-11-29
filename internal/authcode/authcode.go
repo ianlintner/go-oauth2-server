@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -41,9 +42,14 @@ const (
 	GrantAuthorizationCode = "authorization_code"
 	GrantClientCredentials = "client_credentials"
 	GrantRefreshToken      = "refresh_token"
+	GrantJWTBearer         = "urn:ietf:params:oauth:grant-type:jwt-bearer" // #nosec G101 -- public RFC 7523 URN, not a credential
 
 	MethodBasic = "client_secret_basic"
 	MethodPost  = "client_secret_post"
+
+	// MethodPrivateKeyJWT is RFC 7523 §2.2 client authentication, implemented
+	// together with the JWT-bearer authorization grant.
+	MethodPrivateKeyJWT = oauth.MethodPrivateKeyJWT
 )
 
 // DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
@@ -99,6 +105,13 @@ type Config struct {
 	// MaxDelegationDepth bounds the RFC 8693 act chain of a token minted by
 	// the token-exchange grant. DefaultMaxDelegationDepth when zero.
 	MaxDelegationDepth int
+
+	// JWKSCache fetches and caches remote verification keys (trusted issuers
+	// and private_key_jwt clients). Issuer and TokenEndpoint are the accepted
+	// assertion audiences.
+	JWKSCache     *jwtassert.Cache
+	Issuer        string
+	TokenEndpoint string
 }
 
 // Service is the authorization-code engine.
@@ -114,6 +127,10 @@ type Service struct {
 	refreshTTL time.Duration
 
 	maxDelegationDepth int
+
+	jwksCache     *jwtassert.Cache
+	issuer        string
+	tokenEndpoint string
 
 	// failures rate-limits failed device user-code entry per signed-in user.
 	failures failureLimiter
@@ -146,6 +163,9 @@ func New(cfg Config) (*Service, error) {
 		hashHook:   cfg.HashObserver,
 
 		maxDelegationDepth: cfg.MaxDelegationDepth,
+		jwksCache:          cfg.JWKSCache,
+		issuer:             cfg.Issuer,
+		tokenEndpoint:      cfg.TokenEndpoint,
 	}
 	if s.maxDelegationDepth <= 0 {
 		s.maxDelegationDepth = DefaultMaxDelegationDepth
@@ -362,7 +382,7 @@ func (s *Service) Token(ctx context.Context, authorization string, p oauth.Param
 	}
 	// Decide support before authenticating so an unsupported grant (including
 	// the prohibited password grant) is refused without touching credentials.
-	if grant != GrantAuthorizationCode && grant != GrantClientCredentials && grant != GrantRefreshToken && grant != GrantDeviceCode && grant != GrantTokenExchange {
+	if grant != GrantAuthorizationCode && grant != GrantClientCredentials && grant != GrantRefreshToken && grant != GrantDeviceCode && grant != GrantTokenExchange && grant != GrantJWTBearer {
 		return TokenResponse{}, oauth.UnsupportedGrantType("grant_type is not supported")
 	}
 
@@ -398,6 +418,8 @@ func (s *Service) Token(ctx context.Context, authorization string, p oauth.Param
 		return s.deviceToken(ctx, client, p)
 	case GrantTokenExchange:
 		return s.tokenExchange(ctx, client, p)
+	case GrantJWTBearer:
+		return s.jwtBearer(ctx, client, p)
 	default:
 		return s.clientCredentials(ctx, client, p)
 	}
@@ -785,6 +807,15 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 	}
 	presented := p.Has("client_secret")
 
+	if c.AuthMethod == "private_key_jwt" {
+		if p.Has("client_secret") {
+			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
+		}
+		if err := s.verifyPrivateKeyJWT(ctx, c, p); err != nil {
+			return oauth.Client{}, wrapAuthErr(err, false)
+		}
+		return c, nil
+	}
 	if c.Public {
 		// A public client is identified, not authenticated: PKCE is its
 		// protection. Presenting a secret is a misconfiguration worth refusing
@@ -809,7 +840,7 @@ func (s *Service) authenticateBasic(ctx context.Context, header string, p oauth.
 		return oauth.Client{}, oauth.InvalidRequest("unsupported Authorization scheme")
 	}
 	// RFC 6749 §2.3: no more than one authentication method per request.
-	if p.Has("client_secret") {
+	if p.Has("client_secret") || p.Has("client_assertion") {
 		return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
 	}
 	id, sec, err := decodeBasic(strings.TrimSpace(cred))
