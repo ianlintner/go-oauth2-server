@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"html/template"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
@@ -20,6 +23,8 @@ var consentPage = template.Must(template.New("consent").Parse(`<!doctype html>
 <p>Signed in as <strong>{{.Username}}</strong>.</p>
 <p>The application <strong>{{.Client}}</strong> (client ID <code>{{.ClientID}}</code>) is asking for access to your account{{if .Scopes}} with these permissions:{{else}}.{{end}}</p>
 {{if .Scopes}}<ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Details}}<p>It is also asking for these authorization details:</p>
+<pre>{{.Details}}</pre>{{end}}
 <form method="post" action="/auth/consent">
 <input type="hidden" name="return_query" value="{{.ReturnQuery}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -34,6 +39,7 @@ type consentView struct {
 	Client      string
 	ClientID    string
 	Scopes      []string
+	Details     string
 	ReturnQuery string
 	CSRF        string
 }
@@ -70,32 +76,25 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 }
 
 // consentRequest resolves the authorization request carried in a sanitized
-// return_query to the client and scope the resource owner would approve. A
-// pushed request is previewed, never spent.
-func (h *oauthHandlers) consentRequest(ctx context.Context, rq string) (oauth.Client, string, string, error) {
+// return_query to what the resource owner would approve. A pushed request is
+// previewed, never spent; a request object is verified exactly as at the
+// authorization endpoint.
+func (h *oauthHandlers) consentRequest(ctx context.Context, rq string) (authcode.AuthRequest, error) {
 	p, err := oauth.ParseParams(rq)
 	if err != nil {
-		return oauth.Client{}, "", "", err
+		return authcode.AuthRequest{}, err
 	}
 	if p.Has("request_uri") {
 		if p.Has("request") {
-			return oauth.Client{}, "", "", oauth.InvalidRequest("request objects are not supported")
+			return authcode.AuthRequest{}, oauth.InvalidRequest("request and request_uri must not both be used")
 		}
-		pre, err := h.svc.PreviewPushed(ctx, p.Get("client_id"), p.Get("request_uri"))
-		if err != nil {
-			return oauth.Client{}, "", "", err
-		}
-		return pre.Client, pre.Scope, pre.RedirectURI, nil
+		return h.svc.PreviewPushed(ctx, p.Get("client_id"), p.Get("request_uri"))
 	}
-	client, redirectURI, err := h.svc.ResolveClient(ctx, p)
+	client, redirectURI, eff, fromObject, err := h.resolveFront(ctx, p)
 	if err != nil {
-		return oauth.Client{}, "", "", err
+		return authcode.AuthRequest{}, err
 	}
-	req, err := h.svc.ValidateRequest(client, redirectURI, p)
-	if err != nil {
-		return oauth.Client{}, "", "", err
-	}
-	return client, req.Scope, redirectURI, nil
+	return h.svc.ValidateAuthRequest(client, redirectURI, eff, fromObject)
 }
 
 // consentForm renders the approval page for the signed-in resource owner.
@@ -116,12 +115,13 @@ func (h *oauthHandlers) consentForm(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusFound)
 		return
 	}
-	client, scope, _, err := h.consentRequest(r.Context(), rq)
+	req, err := h.consentRequest(r.Context(), rq)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if err := h.svc.CheckUserScope(user, scope); err != nil {
+	client := req.Client
+	if err := h.svc.CheckUserScope(user, req.Scope); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -132,7 +132,8 @@ func (h *oauthHandlers) consentForm(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_ = consentPage.Execute(w, consentView{
-		Username: user.Username, Client: name, ClientID: client.ID, Scopes: strings.Fields(scope),
+		Username: user.Username, Client: name, ClientID: client.ID, Scopes: strings.Fields(req.Scope),
+		Details:     prettyDetails(req.AuthorizationDetails),
 		ReturnQuery: rq, CSRF: h.sessions.CSRFToken(user.Username, consentPurpose(rq)),
 	})
 }
@@ -179,18 +180,19 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid approval token", http.StatusForbidden)
 		return
 	}
-	client, scope, redirectURI, err := h.consentRequest(r.Context(), rq)
+	req, err := h.consentRequest(r.Context(), rq)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if err := h.svc.CheckUserScope(user, scope); err != nil {
+	client, redirectURI := req.Client, req.RedirectURI
+	if err := h.svc.CheckUserScope(user, req.Scope); err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	switch p.Get("decision") {
 	case "approve":
-		if err := h.svc.RecordApproval(r.Context(), user.ID, client.ID, scope); err != nil {
+		if err := h.svc.RecordApproval(r.Context(), user.ID, client.ID, authcode.ApprovalScope(req)); err != nil {
 			h.fail(w, r, err)
 			return
 		}
@@ -204,8 +206,20 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
-		h.redirectError(w, r, redirectURI, qp.Get("state"), oauth.AccessDenied("the resource owner denied the request"))
+		h.redirectError(w, r, redirectURI, req.State, oauth.AccessDenied("the resource owner denied the request"))
 	default:
 		h.fail(w, r, oauth.InvalidRequest("decision must be approve or deny"))
 	}
+}
+
+// prettyDetails renders RFC 9396 authorization_details for the approval page.
+func prettyDetails(details string) string {
+	if details == "" {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(details), "", "  "); err != nil {
+		return details
+	}
+	return buf.String()
 }

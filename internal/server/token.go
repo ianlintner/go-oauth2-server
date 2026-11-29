@@ -86,6 +86,9 @@ func introspectBody(info token.TokenInfo) map[string]any {
 	if info.IssuedAt != 0 {
 		body["iat"] = info.IssuedAt
 	}
+	if info.AuthorizationDetails != nil {
+		body["authorization_details"] = info.AuthorizationDetails // RFC 9396 §9.2
+	}
 	if info.Act != nil {
 		body["act"] = info.Act // RFC 8693 §4.1
 	}

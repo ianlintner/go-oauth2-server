@@ -49,6 +49,10 @@ type Client struct {
 	// Private JWK members are rejected at registration.
 	JWKS    string
 	JWKSURI string
+	// RequireSignedRequestObject is the RFC 9101 §10.5 client metadata: every
+	// authorization request of this client must use a signed request object
+	// (by value, or pushed through PAR).
+	RequireSignedRequestObject bool
 }
 
 // AllowsActor reports whether clientID is registered as an allowed actor.
@@ -86,8 +90,11 @@ type AuthorizationCode struct {
 	Nonce               string // OIDC nonce from the authorization request, "" if none
 	// Audience is the resource indicator the code was authorized for; "" for a
 	// record written before audiences existed.
-	Audience  string
-	ExpiresAt time.Time
+	Audience string
+	// AuthorizationDetails is the validated RFC 9396 authorization_details
+	// JSON array the code was authorized for; "" when none was requested.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 }
 
 // RefreshToken is one member of a rotation family. Only the token hash is
@@ -104,8 +111,11 @@ type RefreshToken struct {
 	// DPoPJKT is the RFC 7638 thumbprint of the DPoP proof key a public
 	// client's refresh token is bound to (RFC 9449 §5); "" means unbound.
 	// It is carried unchanged along a rotation family.
-	DPoPJKT   string
-	ExpiresAt time.Time
+	DPoPJKT string
+	// AuthorizationDetails is the RFC 9396 authorization_details JSON array
+	// granted to the family; it never widens on rotation. "" means none.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 }
 
 // AccessToken records an issued access token so it can be revoked and
@@ -163,8 +173,10 @@ type PushedRequest struct {
 	CodeChallenge string
 	Nonce         string
 	// Audience is the validated resource indicator, "" when none was pushed.
-	Audience  string
-	ExpiresAt time.Time
+	Audience string
+	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
+	AuthorizationDetails string
+	ExpiresAt            time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of

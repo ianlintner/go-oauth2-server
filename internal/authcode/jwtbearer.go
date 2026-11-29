@@ -125,7 +125,7 @@ func (s *Service) jwtBearer(ctx context.Context, client oauth.Client, p oauth.Pa
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	return s.issueTokens(ctx, client, user.ID, scope, audience, false, "", "", true)
+	return s.issueTokens(ctx, client, user.ID, scope, audience, "", false, "", "", true)
 }
 
 func (s *Service) resolveAssertionSubject(ctx context.Context, issuer *oauth.TrustedIssuer, claims map[string]any) (oauth.User, error) {

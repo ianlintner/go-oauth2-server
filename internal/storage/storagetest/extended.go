@@ -20,7 +20,7 @@ func sampleDevice(dh, uh string) oauth.DeviceCode {
 func samplePushed(h string) oauth.PushedRequest {
 	return oauth.PushedRequest{
 		URIHash: h, ClientID: "client-a", RedirectURI: "https://client.example/callback",
-		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", ExpiresAt: ref.Add(time.Minute),
+		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", AuthorizationDetails: `[{"type":"openid"}]`, ExpiresAt: ref.Add(time.Minute),
 	}
 }
 
@@ -161,7 +161,7 @@ func testPushedRequests(t *testing.T, f Factory) {
 		mustNoErr(t, err, "get")
 		if got.ClientID != want.ClientID || got.RedirectURI != want.RedirectURI || got.Scope != want.Scope ||
 			got.State != want.State || got.CodeChallenge != want.CodeChallenge || got.Nonce != want.Nonce ||
-			!got.ExpiresAt.Equal(want.ExpiresAt) {
+			got.AuthorizationDetails != want.AuthorizationDetails || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("mismatch: %+v", got)
 		}
 	})

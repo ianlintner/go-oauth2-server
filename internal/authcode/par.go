@@ -30,8 +30,7 @@ type PushedResponse struct {
 // parameters are validated exactly like a front-channel request, so nothing
 // that /oauth/authorize would refuse can be stored.
 func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization string, p oauth.Params) (PushedResponse, error) {
-	// RFC 9126 §2.1: request_uri MUST NOT be pushed; request objects are not
-	// supported (ValidateRequest also refuses them).
+	// RFC 9126 §2.1: request_uri MUST NOT be pushed.
 	if p.Has("request_uri") {
 		return PushedResponse{}, oauth.InvalidRequest("request_uri must not be included in a pushed request")
 	}
@@ -42,6 +41,15 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 	if err != nil {
 		return PushedResponse{}, err
 	}
+	// RFC 9126 §3: a request object may be pushed. Its claims then replace
+	// every other pushed authorization parameter (RFC 9101 §6.3); only the
+	// client authentication parameters come from the form.
+	fromObject := p.Has("request")
+	if fromObject {
+		if p, err = s.verifyRequestObject(ctx, client, p.Get("request")); err != nil {
+			return PushedResponse{}, err
+		}
+	}
 	uri := p.Get("redirect_uri")
 	if uri == "" {
 		return PushedResponse{}, oauth.InvalidRequest("redirect_uri is required")
@@ -49,7 +57,7 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 	if !oauth.MatchRedirectURI(client.RedirectURIs, uri, s.insecure) {
 		return PushedResponse{}, oauth.InvalidRequest("redirect_uri does not match a registered URI")
 	}
-	req, err := s.ValidateRequest(client, uri, p)
+	req, err := s.ValidateAuthRequest(client, uri, p, fromObject)
 	if err != nil {
 		return PushedResponse{}, err
 	}
@@ -60,15 +68,16 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 	}
 	reqURI := RequestURIPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	rec := oauth.PushedRequest{
-		URIHash:       hashCode(reqURI),
-		ClientID:      client.ID,
-		RedirectURI:   req.RedirectURI,
-		Scope:         req.Scope,
-		Audience:      req.Audience,
-		State:         req.State,
-		CodeChallenge: req.CodeChallenge,
-		Nonce:         req.Nonce,
-		ExpiresAt:     s.clock.Now().Add(DefaultPushedRequestTTL),
+		URIHash:              hashCode(reqURI),
+		ClientID:             client.ID,
+		RedirectURI:          req.RedirectURI,
+		Scope:                req.Scope,
+		Audience:             req.Audience,
+		State:                req.State,
+		CodeChallenge:        req.CodeChallenge,
+		Nonce:                req.Nonce,
+		AuthorizationDetails: req.AuthorizationDetails,
+		ExpiresAt:            s.clock.Now().Add(DefaultPushedRequestTTL),
 	}
 	if err := s.store.PushedRequests().Create(ctx, rec); err != nil {
 		return PushedResponse{}, oauth.ServerError(err)
@@ -101,7 +110,7 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	case err != nil:
 		return AuthRequest{}, oauth.ServerError(err)
 	}
-	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope}, nil
+	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails}, nil
 }
 
 func (s *Service) loadPushed(ctx context.Context, clientID, requestURI string) (oauth.PushedRequest, error) {
@@ -159,5 +168,6 @@ func (s *Service) RedeemPushed(ctx context.Context, clientID, requestURI string)
 	return AuthRequest{
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
+		AuthorizationDetails: rec.AuthorizationDetails,
 	}, nil
 }

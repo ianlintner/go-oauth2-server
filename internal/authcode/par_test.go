@@ -88,7 +88,7 @@ func TestPushAuthorizationRequestRejects(t *testing.T) {
 		{"missing redirect_uri", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code"}, oauth.CodeInvalidRequest},
 		{"wrong redirect_uri", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code", "redirect_uri", "https://evil.example/cb"}, oauth.CodeInvalidRequest},
 		{"request_uri forbidden", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code", "redirect_uri", callback, "request_uri", "urn:ietf:params:oauth:request_uri:x"}, oauth.CodeInvalidRequest},
-		{"request object forbidden", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code", "redirect_uri", callback, "request", "x"}, oauth.CodeInvalidRequest},
+		{"malformed request object", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code", "redirect_uri", callback, "request", "x"}, oauth.CodeInvalidRequestObject},
 		{"missing PKCE", basic("client-par", "par-secret"), []string{"client_id", "client-par", "response_type", "code", "redirect_uri", callback}, oauth.CodeInvalidRequest},
 	}
 	for _, c := range cases {
