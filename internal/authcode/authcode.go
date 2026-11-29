@@ -51,6 +51,10 @@ const (
 	// MethodPrivateKeyJWT is RFC 7523 §2.2 client authentication, implemented
 	// together with the JWT-bearer authorization grant.
 	MethodPrivateKeyJWT = oauth.MethodPrivateKeyJWT
+
+	// MethodClientSecretJWT is RFC 7523 §2.2 client authentication keyed by
+	// the client's shared secret (HMAC).
+	MethodClientSecretJWT = oauth.MethodClientSecretJWT
 )
 
 // DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
@@ -814,11 +818,17 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 	}
 	presented := p.Has("client_secret")
 
-	if c.AuthMethod == "private_key_jwt" {
+	if c.AuthMethod == MethodPrivateKeyJWT || c.AuthMethod == MethodClientSecretJWT {
 		if p.Has("client_secret") {
 			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
 		}
-		if err := s.verifyPrivateKeyJWT(ctx, c, p); err != nil {
+		var err error
+		if c.AuthMethod == MethodClientSecretJWT {
+			err = s.verifyClientSecretJWT(ctx, c, p)
+		} else {
+			err = s.verifyPrivateKeyJWT(ctx, c, p)
+		}
+		if err != nil {
 			return oauth.Client{}, wrapAuthErr(err, false)
 		}
 		return c, nil
