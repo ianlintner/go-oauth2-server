@@ -1,11 +1,13 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
@@ -61,6 +63,25 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 		}
 		writeBearerError(w, http.StatusUnauthorized, "invalid_token")
 		return
+	}
+
+	// Sender constraint (RFC 8705 §3). A certificate-bound token is honored
+	// only on the mTLS listener with a verified client certificate whose
+	// thumbprint equals cnf.x5t#S256. Plain Bearer, a missing or different
+	// certificate, and the DPoP scheme are all invalid_token. (A token with
+	// x5t#S256 has no jkt, so a DPoP-scheme request for it is refused by the
+	// DPoP check below; a DPoP-bound token is never upgraded by a certificate.)
+	if verified.X5tS256 != "" {
+		cert := oauth.ClientCert(r.Context())
+		if dpopScheme || cert == nil || subtle.ConstantTimeCompare([]byte(verified.X5tS256), []byte(mtls.Thumbprint(cert))) != 1 {
+			if dpopScheme {
+				dpopChallenge(w, "invalid_token")
+			} else {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			}
+			writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+			return
+		}
 	}
 
 	// Sender constraint (RFC 9449 §7). A token bound to a proof key is never

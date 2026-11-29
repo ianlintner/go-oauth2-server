@@ -25,6 +25,11 @@ var (
 // authcode or jwtassert.
 const MethodPrivateKeyJWT = "private_key_jwt"
 
+// MethodTLSClientAuth is the RFC 8705 §2.1 PKI mutual-TLS client
+// authentication method: the client presents a certificate that chains to the
+// configured CA and whose subject matches its registered TLSClientAuthSubjectDN.
+const MethodTLSClientAuth = "tls_client_auth"
+
 // Client is a registered OAuth client. SecretHash is a password hash, never a
 // plaintext secret; it is empty for public clients.
 type Client struct {
@@ -53,6 +58,15 @@ type Client struct {
 	// authorization request of this client must use a signed request object
 	// (by value, or pushed through PAR).
 	RequireSignedRequestObject bool
+	// TLSClientAuthSubjectDN is the RFC 8705 §2.1.2 tls_client_auth_subject_dn
+	// registration metadata: the RFC 4514 distinguished name the client's
+	// certificate subject must equal. Required for, and only valid with, the
+	// tls_client_auth method.
+	TLSClientAuthSubjectDN string
+	// TLSClientCertificateBoundAccessTokens is the RFC 8705 §3.4
+	// tls_client_certificate_bound_access_tokens metadata: access tokens
+	// issued to this client carry cnf.x5t#S256 of its client certificate.
+	TLSClientCertificateBoundAccessTokens bool
 }
 
 // AllowsActor reports whether clientID is registered as an allowed actor.

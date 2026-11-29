@@ -30,6 +30,7 @@ type oauthHandlers struct {
 	nonces              *dpop.NonceSource // nil: nonces off
 	nonceResources      bool
 	issuer              string
+	mtlsEnabled         bool
 	loginEnabled        bool
 	registrationScopes  []string
 	registrationEnabled bool
@@ -41,7 +42,7 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, log: lg}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, log: lg}
 	if d.DPoP != nil {
 		h.nonces, h.nonceResources = d.DPoPNonces, d.DPoPNonces != nil && d.DPoPNonceResources
 	}
@@ -412,6 +413,14 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 	}
 	if h.dpop != nil {
 		doc["dpop_signing_alg_values_supported"] = dpopAlgs()
+	}
+	if h.mtlsEnabled {
+		// RFC 8705 §2.1.1 / §3.3: advertised only when the native mTLS
+		// listener that can actually authenticate such clients is running.
+		for _, k := range []string{"token_endpoint_auth_methods_supported", "introspection_endpoint_auth_methods_supported", "revocation_endpoint_auth_methods_supported"} {
+			doc[k] = append(doc[k].([]string), oauth.MethodTLSClientAuth)
+		}
+		doc["tls_client_certificate_bound_access_tokens"] = true
 	}
 	return doc
 }

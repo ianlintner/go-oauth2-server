@@ -101,6 +101,90 @@ are not claimed (see "Not implemented").
    - Nonces bound proof age to a window the server controls; they do not make
      the replay store (decision 2) durable. A nonce is not secret.
 
+## RFC 8705 mTLS slice (v0.5)
+
+Owner security review is required before this becomes production behavior; it
+adds a second, TLS-terminating listener and a new client-authentication method.
+No RFC 8705 compliance claim is made beyond the Go unit/handler tests listed
+below.
+
+Decisions (approved by the owner 2026-11-20):
+
+1. **Certificate source: the native Go listener only.** `tls.Config` uses
+   `ClientAuth: VerifyClientCertIfGiven`: a client certificate is requested but
+   optional, and any certificate that is presented must chain to the configured
+   client CA or the handshake fails. The leaf is placed in the request context
+   (`oauth.WithClientCert`) by `server.WithClientCertificate`, which wraps only
+   the mTLS listener's handler, after re-verifying the chain
+   (`ExtKeyUsageClientAuth`). No request header is ever read for a certificate,
+   so `X-Forwarded-Client-Cert` and friends are ignored. A TLS-terminating proxy
+   in front of the server therefore cannot authenticate clients.
+2. **Configuration (off by default, fail-closed):** `OAUTH2_MTLS_ADDR` enables
+   the listener and then requires `OAUTH2_MTLS_CERT`, `OAUTH2_MTLS_KEY` (server
+   certificate; the key must be mode 0600 or stricter and must pair with the
+   certificate), `OAUTH2_MTLS_CLIENT_CA_FILE` (PEM CA certificate(s); a file with
+   private-key material is refused) and `OAUTH2_MTLS_BASE_URL` (the https
+   origin clients use; it is advertised, never derived from a request). Any
+   `OAUTH2_MTLS_*` without `OAUTH2_MTLS_ADDR`, and an address equal to
+   `OAUTH2_ADDR`, are errors. In conformance mode the CA may instead come from
+   the seed's `mtls.client_ca` (then the file must not be set; both or neither
+   is refused). The server never logs key or CA material.
+3. **`tls_client_auth` Subject DN matching.** The registered
+   `tls_client_auth_subject_dn` (RFC 4514) and the certificate's raw subject are
+   both parsed into canonical RDN sequences (`internal/mtls`) and compared
+   exactly: same RDNs, same order, same attribute types (keyword or dotted OID,
+   case-insensitive keyword) and byte-equal decoded values. `\,` and `\2C`
+   style escapes and the order of AVAs inside a multi-valued RDN are equivalent;
+   case, whitespace, prefixes and substrings are not. A malformed DN on either
+   side, or a non-string subject attribute, is a mismatch. Only `tls_client_auth`
+   is supported, not `self_signed_tls_client_auth`.
+   Authentication succeeds only for the client named by `client_id`; a
+   certificate is never mapped to a different registration. Every failure (no
+   certificate, plain-HTTP listener, DN mismatch) is the same `401
+   invalid_client` with a generic description. It applies wherever
+   `AuthenticateClient` is used: token, introspection, revocation, PAR, device
+   authorization, and token exchange. A registered `tls_client_auth` client has
+   a DN and no secret or keys (enforced at storage and seed time).
+4. **Certificate-bound access tokens.** A client registered with
+   `tls_client_certificate_bound_access_tokens: true` gets
+   `cnf: {"x5t#S256": base64url(SHA-256(DER cert))}` (no padding) on every
+   access token it is issued; the token type stays `Bearer`. The flag is valid
+   only with `tls_client_auth`. A token carries exactly one confirmation
+   method: a bound client that presents a DPoP proof is refused
+   (`invalid_request`), and `token.Service` refuses to mint both.
+   `/oauth/userinfo` requires the same certificate over the mTLS listener: a
+   plain Bearer on the HTTP listener, no certificate, a different certificate
+   or the `DPoP` scheme all give `401 invalid_token`. A DPoP-bound token is not
+   upgraded by a certificate. Introspection reports `cnf.x5t#S256` (and keeps
+   its client-binding checks). Token exchange accepts a certificate-bound
+   subject/actor token only with the same certificate and binds the new token
+   to it, so exchange cannot downgrade a bound token to a bearer.
+5. **`token.Service` fails closed on `cnf`.** A `cnf` is accepted only with
+   exactly one member: a non-empty string `jkt` or a non-empty string
+   `x5t#S256`. Neither, both, extra members, empty or non-string values make
+   the token invalid (inactive at introspection).
+6. **Metadata.** `tls_client_certificate_bound_access_tokens: true` and
+   `tls_client_auth` in the token/introspection/revocation endpoint auth
+   methods are advertised only when the listener is configured. In conformance
+   mode `GET /conformance/capabilities` returns `{"interface_version": 2,
+   "capabilities": ["mtls"], "mtls": {"base_url": ...}}` with the listener, and
+   an empty capability list without it.
+7. **Storage.** Migrations `sqlite/0016_mtls_clients.sql` and
+   `postgres/0012_mtls_clients.sql` add `clients.tls_client_auth_subject_dn`
+   and `clients.tls_client_certificate_bound_access_tokens`; existing rows are
+   unset. An older build ignores the columns and cannot authenticate a
+   `tls_client_auth` client (fail-closed).
+
+Conformance status: the pinned contract's runner implements `mtls-request` and
+`x5t-s256` and the seed schema accepts the `mtls` fields, but its reference
+`examples/seed.yaml` has no mTLS section or `client-mtls` client, and all four
+`sender-constrained.mtls.*` fixtures are `draft` and deferred. This change does
+**not** make those fixtures pass and does not add the harness certificates,
+seeded client or fixture promotion (a separate follow-up in the conformance
+repository). Evidence here is the Go tests in `internal/mtls`,
+`internal/token`, `internal/server`, `internal/app`, `internal/config`,
+`internal/conformance` and the storage contract suite.
+
 ## Upgrade and rollback (refresh-token binding)
 
 The binding is enforced by the token endpoint code, not by the database. A
@@ -131,8 +215,9 @@ silently removes the binding for that family. So:
 
 ## Not implemented (separate cards)
 
-- RFC 8705 mTLS: certificate-bound tokens, `tls_client_auth`, metadata. The
-  contract's `mtls-request` helper does not exist in the runner yet either.
+- RFC 8705 `self_signed_tls_client_auth`, and certificate-bound refresh tokens
+  (RFC 8705 §4); the mTLS slice below covers `tls_client_auth` and
+  certificate-bound access tokens only.
 - `dpop_jkt` at the authorization endpoint / PAR.
 - RFC 9700 controls beyond those already present: in-process per-client-id
   failure budgets and a concurrent-hash bound now exist (README, "Request

@@ -95,6 +95,9 @@ func introspectBody(info token.TokenInfo) map[string]any {
 	if info.JKT != "" {
 		body["cnf"] = map[string]any{"jkt": info.JKT} // RFC 9449 §6.2
 	}
+	if info.X5tS256 != "" {
+		body["cnf"] = map[string]any{"x5t#S256": info.X5tS256} // RFC 8705 §3.2
+	}
 	return body
 }
 

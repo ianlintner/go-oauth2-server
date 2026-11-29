@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -770,7 +771,12 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if s.tokens != nil {
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: oauth.DPoPKey(ctx), JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
+		x5t, err := certBinding(ctx, client, false)
+		if err != nil {
+			return TokenResponse{}, err
+		}
+		jkt := oauth.DPoPKey(ctx)
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -924,6 +930,17 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 	}
 	presented := p.Has("client_secret")
 
+	if c.AuthMethod == oauth.MethodTLSClientAuth {
+		// RFC 8705 §2.1: the TLS handshake is the authentication; the form
+		// carries only client_id. Another credential alongside it is refused.
+		if p.Has("client_secret") || p.Has("client_assertion") {
+			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
+		}
+		if err := s.verifyTLSClientAuth(ctx, c); err != nil {
+			return oauth.Client{}, wrapAuthErr(err, false)
+		}
+		return c, nil
+	}
 	if c.AuthMethod == "private_key_jwt" {
 		if p.Has("client_secret") {
 			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
@@ -949,6 +966,44 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 		return oauth.Client{}, wrapAuthErr(err, false)
 	}
 	return c, nil
+}
+
+// verifyTLSClientAuth implements RFC 8705 §2.1 tls_client_auth: the request
+// must carry a client certificate the HTTP layer verified on the native mTLS
+// listener, and its subject must equal the client's registered DN. Every
+// failure (no certificate, no registered DN, mismatch) is the same generic
+// invalid_client, after the same dummy work as an unknown client, so a caller
+// learns nothing about why. A certificate is never matched against any client
+// but the one named by client_id.
+func (s *Service) verifyTLSClientAuth(ctx context.Context, c oauth.Client) error {
+	cert := oauth.ClientCert(ctx)
+	if cert == nil || c.TLSClientAuthSubjectDN == "" || !mtls.MatchSubject(c.TLSClientAuthSubjectDN, cert) {
+		if err := s.dummyVerify(); err != nil {
+			return err
+		}
+		return errAuthFailed
+	}
+	return nil
+}
+
+// certBinding returns the cnf.x5t#S256 thumbprint to bind an access token to,
+// or "" for an ordinary token. Tokens are certificate-bound when the client
+// registered tls_client_certificate_bound_access_tokens (RFC 8705 §3.4) or
+// force is set (a certificate-bound subject token being exchanged must not be
+// downgraded). A certificate-bound token is never minted together with a DPoP
+// key, and never without the verified certificate it binds to.
+func certBinding(ctx context.Context, client oauth.Client, force bool) (string, error) {
+	if !client.TLSClientCertificateBoundAccessTokens && !force {
+		return "", nil
+	}
+	if oauth.DPoPKey(ctx) != "" {
+		return "", oauth.InvalidRequest("a certificate-bound token cannot also be DPoP-bound")
+	}
+	cert := oauth.ClientCert(ctx)
+	if cert == nil {
+		return "", invalidClientBody("client authentication failed")
+	}
+	return mtls.Thumbprint(cert), nil
 }
 
 func (s *Service) authenticateBasic(ctx context.Context, header string, p oauth.Params) (oauth.Client, error) {
