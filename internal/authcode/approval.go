@@ -2,6 +2,8 @@ package authcode
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 
@@ -27,6 +29,23 @@ func (s *Service) CheckUserScope(u oauth.User, scope string) error {
 		}
 	}
 	return nil
+}
+
+// approvalDetailsPrefix marks the approval entry that binds a stored
+// approval to one exact RFC 9396 authorization_details value.
+const approvalDetailsPrefix = "authorization_details#"
+
+// ApprovalScope is what a resource owner's approval of req must cover: the
+// scope plus, when the request carries authorization_details, an entry bound
+// to the SHA-256 of their canonical encoding. An approval of the scope alone
+// therefore never authorizes rich authorization details the resource owner
+// has not seen (RFC 9396 §6).
+func ApprovalScope(req AuthRequest) string {
+	if req.AuthorizationDetails == "" {
+		return req.Scope
+	}
+	sum := sha256.Sum256([]byte(req.AuthorizationDetails))
+	return strings.TrimSpace(req.Scope + " " + approvalDetailsPrefix + hex.EncodeToString(sum[:]))
 }
 
 // Approved reports whether a stored approval of the client by the user

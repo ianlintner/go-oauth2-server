@@ -107,6 +107,14 @@ type Config struct {
 	// derived from the session secret and is never printed.
 	DPoPNonce       DPoPNonceMode
 	DPoPNonceSecret Secret
+
+	// AuthorizationDetailsTypes are the RFC 9396 types accepted beyond the
+	// always-supported "openid" (OAUTH2_AUTHORIZATION_DETAILS_TYPES, space- or
+	// comma-separated). Empty by default.
+	AuthorizationDetailsTypes []string
+	// RequireSignedRequestObject is the server-wide RFC 9101 §10.5 policy
+	// (OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT, default false).
+	RequireSignedRequestObject bool
 }
 
 // DPoPNonceMode says where DPoP server nonces are required.
@@ -247,6 +255,12 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.ConformanceMode = true
 	default:
 		fail("OAUTH2_CONFORMANCE_MODE must be 1 or unset (got %q)", mode)
+	}
+
+	// RFC 9396 types and RFC 9101 policy.
+	cfg.AuthorizationDetailsTypes = strings.FieldsFunc(get("OAUTH2_AUTHORIZATION_DETAILS_TYPES"), func(r rune) bool { return r == ',' || r == ' ' })
+	if cfg.RequireSignedRequestObject, err = boolEnv(get("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT"), false); err != nil {
+		fail("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT %v", err)
 	}
 
 	// Storage.

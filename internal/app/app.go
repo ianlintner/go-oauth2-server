@@ -147,6 +147,9 @@ func Run(ctx context.Context, opts Options) error {
 		Issuer:                 cfg.Issuer,
 		TokenEndpoint:          cfg.Issuer + "/oauth/token",
 		JWKSCache:              jwtassert.NewCache(nil, false),
+
+		AuthorizationDetailsTypes:  cfg.AuthorizationDetailsTypes,
+		RequireSignedRequestObject: cfg.RequireSignedRequestObject,
 	})
 	if err != nil {
 		closeListener()
