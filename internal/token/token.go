@@ -142,6 +142,12 @@ type IssueParams struct {
 	// type DPoP. Empty mints an ordinary bearer token.
 	JKT string
 
+	// UserDelegated marks a token issued on behalf of a resource owner (a
+	// grant that authenticated a user). It is recorded as a signed claim so a
+	// resource can tell user tokens from machine tokens without inferring it
+	// from the subject, since user and client ids may coincide.
+	UserDelegated bool
+
 	// Act, when set, is the RFC 8693 §4.1 actor claim: the delegation chain
 	// of parties acting on the subject's behalf, each level an object with
 	// string "sub" and "iss" and optionally a nested "act". Callers build it;
@@ -218,6 +224,9 @@ func (s *Service) Issue(ctx context.Context, p IssueParams) (AccessToken, error)
 		claims["aud"] = p.Audience[0]
 	} else {
 		claims["aud"] = p.Audience
+	}
+	if p.UserDelegated {
+		claims["user_delegated"] = true
 	}
 	tokenType := TokenTypeName
 	if p.JKT != "" {
@@ -307,6 +316,10 @@ type VerifiedToken struct {
 	// JKT is the cnf.jkt binding; non-empty means the token is DPoP-bound and
 	// must be presented with a matching proof, never as a bare Bearer.
 	JKT string
+	// UserDelegated is true when the signed token records that it was issued
+	// on behalf of a user. Tokens minted before the claim existed report false.
+	UserDelegated bool
+
 	// Act is the RFC 8693 §4.1 delegation chain the token carries, or nil.
 	Act map[string]any
 }
@@ -355,17 +368,18 @@ func ActDepth(act map[string]any) (int, bool) {
 
 // claims is the validated RFC 9068 claim set.
 type claims struct {
-	Issuer   string
-	Subject  string
-	ClientID string
-	JTI      string
-	Scope    string
-	Audience []string
-	JKT      string
-	Act      map[string]any
-	Details  []any
-	IssuedAt time.Time
-	Expires  time.Time
+	Issuer    string
+	Subject   string
+	ClientID  string
+	JTI       string
+	Scope     string
+	Audience  []string
+	JKT       string
+	Delegated bool
+	Act       map[string]any
+	Details   []any
+	IssuedAt  time.Time
+	Expires   time.Time
 }
 
 var errInvalidToken = errors.New("token: invalid access token")
@@ -432,6 +446,8 @@ func (s *Service) resolve(ctx context.Context, token string) (claims, error) {
 		}
 		c.JKT = jkt
 	}
+
+	c.Delegated, _ = m["user_delegated"].(bool)
 
 	// act, when present, must be a well-formed delegation chain: this server
 	// only ever signs one, so anything else is not a token it minted.
@@ -531,13 +547,14 @@ func (s *Service) VerifyAccessToken(ctx context.Context, token string) (Verified
 		return VerifiedToken{}, oauth.InvalidToken("the access token is invalid, expired or revoked")
 	}
 	return VerifiedToken{
-		ClientID: c.ClientID,
-		Subject:  c.Subject,
-		Scope:    c.Scope,
-		Audience: c.Audience,
-		JTI:      c.JTI,
-		JKT:      c.JKT,
-		Act:      c.Act,
+		ClientID:      c.ClientID,
+		Subject:       c.Subject,
+		Scope:         c.Scope,
+		Audience:      c.Audience,
+		JTI:           c.JTI,
+		JKT:           c.JKT,
+		UserDelegated: c.Delegated,
+		Act:           c.Act,
 	}, nil
 }
 
