@@ -360,7 +360,12 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		return "", oauth.ServerError(err)
 	}
 	code := base64.RawURLEncoding.EncodeToString(raw)
+	grantID, err := s.newGrantID()
+	if err != nil {
+		return "", err
+	}
 	rec := oauth.AuthorizationCode{
+		GrantID:              grantID,
 		CodeHash:             hashCode(code),
 		ClientID:             req.Client.ID,
 		UserID:               userID,
@@ -377,6 +382,15 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		return "", oauth.ServerError(err)
 	}
 	return code, nil
+}
+
+// newGrantID returns a fresh random grant id (128 bits, never client-supplied).
+func (s *Service) newGrantID() (string, error) {
+	b, err := s.rnd.Bytes(16)
+	if err != nil {
+		return "", oauth.ServerError(err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func hashCode(code string) string {
@@ -397,21 +411,6 @@ func codeFamilyID(codeHash string) string {
 func codeJTI(codeHash string) string {
 	sum := sha256.Sum256([]byte("jti:" + codeHash))
 	return hex.EncodeToString(sum[:16])
-}
-
-// revokeCodeGrant revokes the refresh-token family and the access token a
-// redeemed code produced. A storage failure is reported (server_error)
-// rather than swallowed, so a replay never looks cleanly refused while the
-// issued tokens are still live.
-func (s *Service) revokeCodeGrant(ctx context.Context, codeHash string) error {
-	now := s.clock.Now()
-	if _, err := s.store.RefreshTokens().RevokeFamily(ctx, codeFamilyID(codeHash), now); err != nil {
-		return oauth.ServerError(err)
-	}
-	if _, err := s.store.AccessTokens().Revoke(ctx, codeJTI(codeHash), now); err != nil {
-		return oauth.ServerError(err)
-	}
-	return nil
 }
 
 // ---- token endpoint ----
@@ -496,16 +495,18 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	now := s.clock.Now()
 	rec, err := s.store.AuthCodes().Consume(ctx, hashCode(code), now)
 	switch {
-	case errors.Is(err, oauth.ErrNotFound), errors.Is(err, oauth.ErrAlreadyConsumed):
+	case errors.Is(err, oauth.ErrAlreadyConsumed):
 		// RFC 9700 §2.1.1: a replayed code revokes the tokens already issued
-		// from it. A code that never existed issued nothing, so only a
-		// genuinely consumed code triggers revocation (this also keeps
-		// fabricated codes from writing revocation markers).
-		if errors.Is(err, oauth.ErrAlreadyConsumed) {
-			if rerr := s.revokeCodeGrant(ctx, hashCode(code)); rerr != nil {
-				return TokenResponse{}, rerr
-			}
+		// from it. revokeReplayedCode verifies the request could have redeemed
+		// the code before revoking, and combines the derived family/jti with
+		// the persisted grant id. A failed revocation is a server error, never
+		// a clean invalid_grant.
+		if rerr := s.revokeReplayedCode(ctx, client, code, redirectURI, verifier, now); rerr != nil {
+			return TokenResponse{}, rerr
 		}
+		return TokenResponse{}, oauth.InvalidGrant("authorization code is invalid, expired or already used")
+	case errors.Is(err, oauth.ErrNotFound):
+		// Fabricated code: nothing was issued, so nothing to revoke.
 		return TokenResponse{}, oauth.InvalidGrant("authorization code is invalid, expired or already used")
 	case err != nil:
 		return TokenResponse{}, oauth.ServerError(err)
@@ -535,7 +536,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, true, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), true)
+	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, true, rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), true)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -549,6 +550,50 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 		resp.IDToken = idt
 	}
 	return resp, nil
+}
+
+// revokeReplayedCode ends the grant behind an already-consumed code. Only a
+// request that could itself have redeemed the code (same client, redirect URI
+// and PKCE verifier) ends the grant; any other request just gets the ordinary
+// invalid_grant and leaves the grant untouched.
+//
+// Two complementary links are revoked in one transaction: the family and jti
+// derived from the code hash (works for codes predating grant linkage and
+// tombstones a jti not yet persisted, closing the issuance/replay race) and
+// the persisted grant id (revokes every access token issued under the grant
+// and marks it revoked so later tokens are dead on arrival).
+func (s *Service) revokeReplayedCode(ctx context.Context, client oauth.Client, code, redirectURI, verifier string, now time.Time) error {
+	codeHash := hashCode(code)
+	rec, err := s.store.AuthCodes().GetByHash(ctx, codeHash)
+	switch {
+	case errors.Is(err, oauth.ErrNotFound):
+		// A code that never existed issued nothing, so nothing to revoke.
+		return nil
+	case err != nil:
+		return oauth.ServerError(err)
+	}
+	if rec.ClientID != client.ID || rec.RedirectURI != redirectURI ||
+		rec.CodeChallengeMethod != oauth.MethodS256 || !oauth.VerifyS256(rec.CodeChallenge, verifier) {
+		return nil
+	}
+	err = s.store.WithTx(ctx, func(ctx context.Context, tx oauth.Repositories) error {
+		if _, err := tx.RefreshTokens().RevokeFamily(ctx, codeFamilyID(codeHash), now); err != nil {
+			return err
+		}
+		if _, err := tx.AccessTokens().Revoke(ctx, codeJTI(codeHash), now); err != nil {
+			return err
+		}
+		if rec.GrantID != "" {
+			if _, err := tx.AccessTokens().RevokeByGrant(ctx, rec.GrantID, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return oauth.ServerError(err)
+	}
+	return nil
 }
 
 func hasScope(scope, want string) bool {
@@ -583,7 +628,7 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "", false)
+	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "", "", false)
 }
 
 // refreshToken handles grant_type=refresh_token (RFC 6749 §6): authenticates
@@ -660,22 +705,42 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	// The replacement shares the rotated token's family so a replayed member
 	// revokes the whole lineage, including this new token (RFC 6819 §5.2.2.3 /
 	// RFC 9700 §2.1.5 cascade revocation).
-	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, rotated.FamilyID, "", true)
+	// Tokens minted by a rotation stay in the grant of the rotated token. A
+	// record that predates grant linking falls back to its family id. The jti
+	// is fresh: only the code's own access token is tied to the code hash,
+	// and rotated descendants are killed by revoking the family.
+	grantID := rotated.GrantID
+	if grantID == "" {
+		grantID = rotated.FamilyID
+	}
+	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", true)
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh
-// token. familyID, when non-empty, is the rotation family the minted refresh
-// token joins (empty mints a fresh family). When the Service has a token.Service
-// it uses it for signed RFC 9068 access tokens; otherwise it falls back to the
-// legacy opaque placeholder so the pre-lifecycle contract tests keep passing.
-func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, familyID, jti string, delegated bool) (TokenResponse, error) {
+// token. grantID links every minted token to its grant (empty starts a new
+// grant). familyID, when non-empty, is the rotation family the minted refresh
+// token joins; empty mints a fresh family whose id is the grant id. jti, when
+// non-empty, is the access token id derived from the grant (so a replay can
+// revoke it without extra storage); empty lets token.Service mint one. details
+// carries the validated RFC 9396 authorization_details JSON. delegated marks a
+// token issued on behalf of a resource owner (the RFC 9068 user_delegated
+// claim). When the Service has a token.Service it uses it for signed RFC 9068
+// access tokens; otherwise it falls back to the legacy opaque placeholder so
+// the pre-lifecycle contract tests keep passing.
+func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, grantID, familyID, jti string, delegated bool) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
 	if details != "" {
 		resp.AuthorizationDetails = json.RawMessage(details)
 	}
+	if grantID == "" {
+		var err error
+		if grantID, err = s.newGrantID(); err != nil {
+			return TokenResponse{}, err
+		}
+	}
 
 	if s.tokens != nil {
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, JKT: oauth.DPoPKey(ctx), JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: oauth.DPoPKey(ctx), JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -692,7 +757,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if withRefresh {
-		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, familyID)
+		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, grantID, familyID)
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -704,19 +769,17 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 // mintRefreshToken creates an opaque refresh token and persists only its hash.
 // When familyID is non-empty the token joins that existing rotation family
 // (used on rotation so a replay revokes the whole lineage); otherwise a fresh
-// family is minted (a new grant lineage).
-func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, familyID string) (string, error) {
+// family is minted whose id is the grant id, so ending the grant (see
+// oauth.RevokeGrant) reaches it by that id. details carries the validated
+// RFC 9396 authorization_details JSON.
+func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, grantID, familyID string) (string, error) {
 	raw, err := s.rnd.Bytes(tokenBytes)
 	if err != nil {
 		return "", oauth.ServerError(err)
 	}
 	value := base64.RawURLEncoding.EncodeToString(raw)
 	if familyID == "" {
-		fam, err := s.rnd.Bytes(16)
-		if err != nil {
-			return "", oauth.ServerError(err)
-		}
-		familyID = hex.EncodeToString(fam)
+		familyID = grantID
 	}
 	// RFC 9449 §5: bind a public client's refresh token to the proof key of
 	// the request. On rotation the presented key already equals the stored
@@ -728,6 +791,7 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 	rec := oauth.RefreshToken{
 		TokenHash:            hashToken(value),
 		FamilyID:             familyID,
+		GrantID:              grantID,
 		ClientID:             client.ID,
 		DPoPJKT:              jkt,
 		UserID:               userID,
@@ -743,18 +807,13 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 }
 
 // rotateRefresh consumes a refresh token, revoking its family on replay. It
-// delegates to token.Service when present so the service owns family-replay
-// revocation; otherwise it uses the store directly and revokes the family
-// itself on replay (mirroring token.Service.RotateRefresh).
+// delegates to token.Service when present so the service owns replay
+// revocation; otherwise it applies the same rule through oauth.RevokeGrant.
 func (s *Service) rotateRefresh(ctx context.Context, hash, familyID string) (oauth.RefreshToken, error) {
 	if s.tokens != nil {
 		return s.tokens.RotateRefresh(ctx, hash, familyID)
 	}
-	t, err := s.store.RefreshTokens().Rotate(ctx, hash, s.clock.Now())
-	if errors.Is(err, oauth.ErrAlreadyConsumed) && familyID != "" {
-		_, _ = s.store.RefreshTokens().RevokeFamily(ctx, familyID, s.clock.Now())
-	}
-	return t, err
+	return token.RotateRefreshToken(ctx, s.store, hash, familyID, s.clock.Now())
 }
 
 func hashToken(code string) string {
