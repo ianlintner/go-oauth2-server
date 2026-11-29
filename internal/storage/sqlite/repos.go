@@ -195,10 +195,10 @@ type authCodeRepo struct{ db execer }
 func (r *authCodeRepo) Create(ctx context.Context, c oauth.AuthorizationCode) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO auth_codes (code_hash, client_id, user_id, redirect_uri, scope,
-		                         code_challenge, code_challenge_method, nonce, audience, authorization_details, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                         code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.CodeHash, c.ClientID, c.UserID, c.RedirectURI, c.Scope,
-		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, c.Audience, c.AuthorizationDetails, nanos(c.ExpiresAt))
+		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, c.Audience, c.GrantID, c.AuthorizationDetails, nanos(c.ExpiresAt))
 	return createErr(err)
 }
 
@@ -214,12 +214,35 @@ func (r *authCodeRepo) Consume(ctx context.Context, codeHash string, now time.Ti
 		`UPDATE auth_codes SET consumed_at = ?
 		 WHERE code_hash = ? AND consumed_at IS NULL
 		 RETURNING code_hash, client_id, user_id, redirect_uri, scope,
-		           code_challenge, code_challenge_method, nonce, audience, authorization_details, expires_at`,
+		           code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, expires_at`,
 		nanos(now), codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
-			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.AuthorizationDetails, &expires)
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AuthorizationCode{}, r.missOrConsumed(ctx, `SELECT 1 FROM auth_codes WHERE code_hash = ?`, codeHash)
+	}
+	if err != nil {
+		return oauth.AuthorizationCode{}, err
+	}
+	c.ExpiresAt = fromNanos(expires)
+	return c, nil
+}
+
+// GetByHash reads the code without consuming it, so a replayed code can be
+// tied back to its grant.
+func (r *authCodeRepo) GetByHash(ctx context.Context, codeHash string) (oauth.AuthorizationCode, error) {
+	var (
+		c       oauth.AuthorizationCode
+		expires int64
+	)
+	err := r.db.QueryRowContext(ctx,
+		`SELECT code_hash, client_id, user_id, redirect_uri, scope,
+		        code_challenge, code_challenge_method, nonce, audience, grant_id, expires_at
+		 FROM auth_codes WHERE code_hash = ?`, codeHash).
+		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return oauth.AuthorizationCode{}, oauth.ErrNotFound
 	}
 	if err != nil {
 		return oauth.AuthorizationCode{}, err
@@ -253,9 +276,9 @@ type refreshRepo struct{ db execer }
 
 func (r *refreshRepo) Create(ctx context.Context, t oauth.RefreshToken) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (token_hash, family_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.TokenHash, t.FamilyID, t.ClientID, t.UserID, t.Scope, t.Audience, t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt))
+		`INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, t.Audience, t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt))
 	return createErr(err)
 }
 
@@ -269,9 +292,9 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 		expires, familyCreated int64
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT token_hash, family_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at
+		`SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at
 		 FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, oauth.ErrNotFound
 	}
@@ -296,9 +319,9 @@ func (r *refreshRepo) Rotate(ctx context.Context, tokenHash string, now time.Tim
 		`UPDATE refresh_tokens SET rotated_at = ?
 		 WHERE token_hash = ? AND rotated_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM refresh_families f WHERE f.family_id = refresh_tokens.family_id)
-		 RETURNING token_hash, family_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at`,
+		 RETURNING token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at`,
 		nanos(now), tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, missOrConsumed(ctx, r.db, `SELECT 1 FROM refresh_tokens WHERE token_hash = ?`, tokenHash)
 	}
@@ -338,18 +361,33 @@ func (r *refreshRepo) RevokeFamily(ctx context.Context, familyID string, now tim
 
 type accessTokenRepo struct{ db execer }
 
-// Create inserts the token. A revocation tombstone left by Revoke for the same
-// jti (a replay that was detected before this token was persisted) is
-// completed in place and stays revoked, so a token issued after its grant was
-// revoked is never live. Any other existing jti is ErrConflict.
+// Create inserts the token. The grant id links it to the authorization grant,
+// so a replay of that grant's code can revoke it (RFC 9700 §2.1.1). A jti
+// tombstone left by Revoke before issuance is completed in place and stays
+// revoked, so a replay detected during issuance cannot leave a live token.
 func (r *accessTokenRepo) Create(ctx context.Context, t oauth.AccessToken) error {
-	res, err := r.db.ExecContext(ctx,
-		`INSERT INTO access_tokens (jti, client_id, user_id, scope, issued_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (jti) DO UPDATE SET client_id = excluded.client_id, user_id = excluded.user_id,
-		   scope = excluded.scope, issued_at = excluded.issued_at, expires_at = excluded.expires_at
+	return r.insert(ctx, r.db, t)
+}
+
+// insert writes the token directly on the supplied handle (a repository or a
+// transaction). Two issuance races are handled here:
+//   - a grant revoked before issuance: revoked_at is copied from the grant's
+//     revocation record at insert time, so the token is dead on arrival;
+//   - a jti revoked before it existed: Revoke leaves a tombstone (client_id =
+//     ”, revoked_at set), which is completed in place and stays revoked.
+//
+// An empty grant id never matches the table, so legacy/unlinked tokens are
+// unaffected; any other existing jti is a genuine duplicate (ErrConflict).
+func (r *accessTokenRepo) insert(ctx context.Context, db execer, t oauth.AccessToken) error {
+	res, err := db.ExecContext(ctx,
+		`INSERT INTO access_tokens (jti, grant_id, client_id, user_id, scope, issued_at, expires_at, revoked_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT revoked_at FROM revoked_grants WHERE grant_id = ?))
+		 ON CONFLICT (jti) DO UPDATE SET grant_id = excluded.grant_id, client_id = excluded.client_id,
+		   user_id = excluded.user_id, scope = excluded.scope,
+		   issued_at = excluded.issued_at, expires_at = excluded.expires_at,
+		   revoked_at = COALESCE(access_tokens.revoked_at, excluded.revoked_at)
 		 WHERE access_tokens.client_id = '' AND access_tokens.revoked_at IS NOT NULL`,
-		t.JTI, t.ClientID, t.UserID, t.Scope, nanos(t.IssuedAt), nanos(t.ExpiresAt))
+		t.JTI, t.GrantID, t.ClientID, t.UserID, t.Scope, nanos(t.IssuedAt), nanos(t.ExpiresAt), t.GrantID)
 	if err != nil {
 		return createErr(err)
 	}
@@ -370,9 +408,9 @@ func (r *accessTokenRepo) GetByJTI(ctx context.Context, jti string) (oauth.Acces
 		revoked         sql.NullInt64
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT jti, client_id, user_id, scope, issued_at, expires_at, revoked_at
+		`SELECT jti, grant_id, client_id, user_id, scope, issued_at, expires_at, revoked_at
 		 FROM access_tokens WHERE jti = ?`, jti).
-		Scan(&t.JTI, &t.ClientID, &t.UserID, &t.Scope, &issued, &expires, &revoked)
+		Scan(&t.JTI, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, &issued, &expires, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AccessToken{}, oauth.ErrNotFound
 	}
@@ -429,4 +467,32 @@ func (r *accessTokenRepo) Revoke(ctx context.Context, jti string, now time.Time)
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// RevokeByGrant revokes every still-active access token of the grant in one
+// UPDATE, so it is atomic and idempotent and two concurrent calls both end with
+// the grant dead. An empty grantID matches nothing: ” marks unlinked legacy
+// rows, never a wildcard.
+func (r *accessTokenRepo) RevokeByGrant(ctx context.Context, grantID string, now time.Time) (int, error) {
+	if grantID == "" {
+		return 0, nil
+	}
+	// Record the revocation first so a token created later under this grant is
+	// dead on arrival (see insert); then revoke the tokens that already exist.
+	if _, err := r.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO revoked_grants (grant_id, revoked_at) VALUES (?, ?)`,
+		grantID, nanos(now)); err != nil {
+		return 0, err
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE access_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`,
+		nanos(now), grantID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
