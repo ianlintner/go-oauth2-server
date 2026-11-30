@@ -142,6 +142,12 @@ type IssueParams struct {
 	// type DPoP. Empty mints an ordinary bearer token.
 	JKT string
 
+	// X5tS256, when set, binds the token to the client certificate with this
+	// RFC 8705 §3.1 thumbprint through cnf.x5t#S256. The token type stays
+	// Bearer. It is mutually exclusive with JKT: a token carries exactly one
+	// confirmation method.
+	X5tS256 string
+
 	// UserDelegated marks a token issued on behalf of a resource owner (a
 	// grant that authenticated a user). It is recorded as a signed claim so a
 	// resource can tell user tokens from machine tokens without inferring it
@@ -229,9 +235,14 @@ func (s *Service) Issue(ctx context.Context, p IssueParams) (AccessToken, error)
 		claims["user_delegated"] = true
 	}
 	tokenType := TokenTypeName
-	if p.JKT != "" {
+	switch {
+	case p.JKT != "" && p.X5tS256 != "":
+		return AccessToken{}, oauth.ServerError(errors.New("token: refusing to bind a token to both a DPoP key and a certificate"))
+	case p.JKT != "":
 		claims["cnf"] = map[string]any{"jkt": p.JKT}
 		tokenType = TokenTypeDPoP
+	case p.X5tS256 != "":
+		claims["cnf"] = map[string]any{"x5t#S256": p.X5tS256}
 	}
 	if p.Act != nil {
 		if _, ok := actDepth(p.Act); !ok {
@@ -296,6 +307,9 @@ type TokenInfo struct {
 	IssuedAt  int64
 	// JKT is the DPoP proof-key thumbprint the token is bound to, or empty.
 	JKT string
+	// X5tS256 is the cnf.x5t#S256 certificate thumbprint the token is bound
+	// to (RFC 8705 §3.1), or empty.
+	X5tS256 string
 	// Act is the RFC 8693 §4.1 delegation chain, or nil.
 	Act map[string]any
 	// AuthorizationDetails is the RFC 9396 §9.2 authorization_details array,
@@ -316,6 +330,10 @@ type VerifiedToken struct {
 	// JKT is the cnf.jkt binding; non-empty means the token is DPoP-bound and
 	// must be presented with a matching proof, never as a bare Bearer.
 	JKT string
+	// X5tS256 is the cnf.x5t#S256 binding; non-empty means the token is
+	// certificate-bound and must be presented over mutual TLS with that
+	// certificate, never as a bare Bearer.
+	X5tS256 string
 	// UserDelegated is true when the signed token records that it was issued
 	// on behalf of a user. Tokens minted before the claim existed report false.
 	UserDelegated bool
@@ -375,6 +393,7 @@ type claims struct {
 	Scope     string
 	Audience  []string
 	JKT       string
+	X5tS256   string
 	Delegated bool
 	Act       map[string]any
 	Details   []any
@@ -435,16 +454,32 @@ func (s *Service) resolve(ctx context.Context, token string) (claims, error) {
 	}
 	c.Audience = aud
 
-	// Sender constraint. A cnf this server did not mint (anything but a
-	// non-empty jkt) is refused rather than read as "unbound": treating an
-	// unknown confirmation method as absent would downgrade it to a bearer.
+	// Sender constraint. A token carries exactly one confirmation method this
+	// server mints: a non-empty string jkt (RFC 9449) or a non-empty string
+	// x5t#S256 (RFC 8705). Anything else (neither, both, extra members, a
+	// non-string or empty value) is refused rather than read as "unbound":
+	// treating an unknown confirmation method as absent would downgrade it to
+	// a bearer.
 	if raw, present := m["cnf"]; present {
 		cnf, _ := raw.(map[string]any)
-		jkt, _ := cnf["jkt"].(string)
-		if jkt == "" {
+		if len(cnf) != 1 {
 			return claims{}, errInvalidToken
 		}
-		c.JKT = jkt
+		if v, ok := cnf["jkt"]; ok {
+			jkt, _ := v.(string)
+			if jkt == "" {
+				return claims{}, errInvalidToken
+			}
+			c.JKT = jkt
+		} else if v, ok := cnf["x5t#S256"]; ok {
+			x5t, _ := v.(string)
+			if x5t == "" {
+				return claims{}, errInvalidToken
+			}
+			c.X5tS256 = x5t
+		} else {
+			return claims{}, errInvalidToken
+		}
 	}
 
 	c.Delegated, _ = m["user_delegated"].(bool)
@@ -553,6 +588,7 @@ func (s *Service) VerifyAccessToken(ctx context.Context, token string) (Verified
 		Audience:      c.Audience,
 		JTI:           c.JTI,
 		JKT:           c.JKT,
+		X5tS256:       c.X5tS256,
 		UserDelegated: c.Delegated,
 		Act:           c.Act,
 	}, nil
@@ -593,6 +629,7 @@ func (s *Service) Introspect(ctx context.Context, token string) (TokenInfo, erro
 		Sub:                  rec.UserID,
 		TokenType:            tokenType,
 		JKT:                  c.JKT,
+		X5tS256:              c.X5tS256,
 		Act:                  c.Act,
 		AuthorizationDetails: c.Details,
 		JTI:                  rec.JTI,

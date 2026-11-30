@@ -5,6 +5,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 )
 
 // Environment names the deployment class, which selects how strict the
@@ -115,7 +118,24 @@ type Config struct {
 	// RequireSignedRequestObject is the server-wide RFC 9101 §10.5 policy
 	// (OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT, default false).
 	RequireSignedRequestObject bool
+
+	// Native RFC 8705 mutual-TLS listener. It is off unless MTLSAddr
+	// (OAUTH2_MTLS_ADDR) is set; then OAUTH2_MTLS_CERT / OAUTH2_MTLS_KEY (the
+	// server certificate), OAUTH2_MTLS_CLIENT_CA_FILE (the PEM CA client
+	// certificates must chain to) and OAUTH2_MTLS_BASE_URL (the https origin
+	// clients reach it at) are all required. In conformance mode the CA may
+	// instead come from the seed's mtls.client_ca, in which case the file must
+	// not be set. Client certificates are only ever read from this listener's
+	// TLS connections, never from proxy headers.
+	MTLSAddr         string
+	MTLSCert         string
+	MTLSKey          string
+	MTLSClientCAFile string
+	MTLSBaseURL      string
 }
+
+// MTLSEnabled reports whether the native mTLS listener is configured.
+func (c Config) MTLSEnabled() bool { return c.MTLSAddr != "" }
 
 // DPoPNonceMode says where DPoP server nonces are required.
 type DPoPNonceMode string
@@ -263,6 +283,8 @@ func Load(getenv func(string) string) (Config, error) {
 		fail("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT %v", err)
 	}
 
+	validateMTLS(&cfg, get, fail)
+
 	// Storage.
 	if cfg.DynamicRegistration, err = boolEnv(get("OAUTH2_DYNAMIC_REGISTRATION"), false); err != nil {
 		fail("OAUTH2_DYNAMIC_REGISTRATION %v", err)
@@ -318,6 +340,111 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(problems, "; "))
 	}
 	return cfg, nil
+}
+
+// validateMTLS reads and validates the OAUTH2_MTLS_* variables. A partial
+// configuration is an error, never a silently disabled listener.
+func validateMTLS(cfg *Config, get func(string) string, fail func(string, ...any)) {
+	cfg.MTLSAddr = get("OAUTH2_MTLS_ADDR")
+	cfg.MTLSCert = get("OAUTH2_MTLS_CERT")
+	cfg.MTLSKey = get("OAUTH2_MTLS_KEY")
+	cfg.MTLSClientCAFile = get("OAUTH2_MTLS_CLIENT_CA_FILE")
+	cfg.MTLSBaseURL = get("OAUTH2_MTLS_BASE_URL")
+
+	if cfg.MTLSAddr == "" {
+		if cfg.MTLSCert != "" || cfg.MTLSKey != "" || cfg.MTLSClientCAFile != "" || cfg.MTLSBaseURL != "" {
+			fail("OAUTH2_MTLS_* is set but OAUTH2_MTLS_ADDR is not; refusing to ignore it silently")
+		}
+		return
+	}
+	if cfg.MTLSAddr == cfg.Addr {
+		fail("OAUTH2_MTLS_ADDR must differ from OAUTH2_ADDR")
+	}
+	conformanceCA := get("OAUTH2_CONFORMANCE_MODE") == "1"
+
+	switch {
+	case cfg.MTLSCert == "":
+		fail("OAUTH2_MTLS_CERT is required when OAUTH2_MTLS_ADDR is set")
+	case cfg.MTLSKey == "":
+		fail("OAUTH2_MTLS_KEY is required when OAUTH2_MTLS_ADDR is set")
+	default:
+		if err := validateKeyPair(cfg.MTLSCert, cfg.MTLSKey); err != nil {
+			fail("OAUTH2_MTLS_CERT/OAUTH2_MTLS_KEY %v", err)
+		}
+	}
+	switch {
+	case cfg.MTLSClientCAFile == "" && !conformanceCA:
+		fail("OAUTH2_MTLS_CLIENT_CA_FILE is required when OAUTH2_MTLS_ADDR is set")
+	case cfg.MTLSClientCAFile != "":
+		if err := validateCAFile(cfg.MTLSClientCAFile); err != nil {
+			fail("OAUTH2_MTLS_CLIENT_CA_FILE %v", err)
+		}
+	}
+	if err := validateMTLSBaseURL(cfg.MTLSBaseURL); err != nil {
+		fail("OAUTH2_MTLS_BASE_URL %v", err)
+	}
+}
+
+// validateKeyPair requires readable regular files that form a usable TLS key
+// pair, with a private key not accessible by group or other. Errors never echo
+// file contents.
+func validateKeyPair(certFile, keyFile string) error {
+	for _, f := range []string{certFile, keyFile} {
+		info, err := os.Stat(f)
+		if err != nil {
+			return errors.New("must name readable files")
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("must name regular files")
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(keyFile); err == nil && info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("private key must not be accessible by group or other (mode is %#o, want 0600 or stricter)", info.Mode().Perm())
+		}
+	}
+	if _, err := tls.LoadX509KeyPair(certFile, keyFile); err != nil {
+		return errors.New("do not form a valid certificate and key pair")
+	}
+	return nil
+}
+
+func validateCAFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return errors.New("is not readable")
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("must be a regular file")
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- gosec: operator-configured CA path
+	if err != nil {
+		return errors.New("is not readable")
+	}
+	if strings.Contains(string(data), "PRIVATE KEY") {
+		return errors.New("must hold public CA certificates only (found private key material)")
+	}
+	if _, err := mtls.ParseCAPool(data); err != nil {
+		return errors.New("must contain at least one PEM CA certificate")
+	}
+	return nil
+}
+
+func validateMTLSBaseURL(raw string) error {
+	if raw == "" {
+		return errors.New("is required when OAUTH2_MTLS_ADDR is set")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("is not a valid URL")
+	}
+	if u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
+		return errors.New("must be an absolute https URL with a host")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return errors.New("must be an origin only (no userinfo, path, query or fragment)")
+	}
+	return nil
 }
 
 func validateIssuer(raw string, production bool) error {

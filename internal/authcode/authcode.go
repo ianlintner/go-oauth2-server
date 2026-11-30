@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -59,8 +60,12 @@ const (
 
 // DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
 // the Service is not told otherwise. Refresh tokens are rotated on every use,
-// so the TTL bounds one family, not one token.
+// so this bounds one token; DefaultMaxRefreshFamilyAge bounds the family.
 const DefaultRefreshTokenTTL = 30 * 24 * time.Hour
+
+// DefaultMaxRefreshFamilyAge is the longest a rotation family stays usable,
+// counted from its first token; rotation does not extend it.
+const DefaultMaxRefreshFamilyAge = 90 * 24 * time.Hour
 
 // ErrInvalidCredentials is returned for every failed resource-owner login:
 // unknown user, wrong password and empty input are indistinguishable.
@@ -86,9 +91,15 @@ type Config struct {
 	// slice is assembled.
 	Tokens *token.Service
 
-	// RefreshTokenTTL bounds a refresh-token rotation family (DefaultRefreshTokenTTL
+	// RefreshTokenTTL is the lifetime of one refresh token (DefaultRefreshTokenTTL
 	// when zero). Ignored when Tokens is nil.
-	RefreshTokenTTL time.Duration
+
+	// MaxRefreshFamilyAge is the fixed maximum age of a rotation family,
+	// measured from its first token; rotation cannot extend it, and a rotation
+	// past it fails with invalid_grant and revokes the family.
+	// DefaultMaxRefreshFamilyAge when zero.
+	MaxRefreshFamilyAge time.Duration
+	RefreshTokenTTL     time.Duration
 
 	// MaxConcurrentHashes bounds how many password-hash computations may run
 	// at once in this process. A request that cannot take a slot immediately
@@ -137,8 +148,9 @@ type Service struct {
 	codeTTL  time.Duration
 	tokenTTL time.Duration
 
-	tokens     *token.Service
-	refreshTTL time.Duration
+	tokens       *token.Service
+	refreshTTL   time.Duration
+	maxFamilyAge time.Duration
 
 	maxDelegationDepth int
 
@@ -176,8 +188,8 @@ func New(cfg Config) (*Service, error) {
 		insecure: cfg.AllowInsecureRedirects,
 		codeTTL:  cfg.CodeTTL, tokenTTL: cfg.AccessTokenTTL,
 		tokens:     cfg.Tokens,
-		refreshTTL: cfg.RefreshTokenTTL,
-		hashHook:   cfg.HashObserver,
+		refreshTTL: cfg.RefreshTokenTTL, maxFamilyAge: cfg.MaxRefreshFamilyAge,
+		hashHook: cfg.HashObserver,
 
 		maxDelegationDepth: cfg.MaxDelegationDepth,
 		jwksCache:          cfg.JWKSCache,
@@ -205,6 +217,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if s.tokenTTL <= 0 {
 		s.tokenTTL = DefaultAccessTokenTTL
+	}
+	if s.maxFamilyAge <= 0 {
+		s.maxFamilyAge = DefaultMaxRefreshFamilyAge
 	}
 	if s.refreshTTL <= 0 {
 		s.refreshTTL = DefaultRefreshTokenTTL
@@ -536,7 +551,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, true, rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), true)
+	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, grantAllowed(client, GrantRefreshToken), rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), time.Time{}, true)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -628,7 +643,7 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "", "", false)
+	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "", "", time.Time{}, false)
 }
 
 // refreshToken handles grant_type=refresh_token (RFC 6749 §6): authenticates
@@ -656,6 +671,24 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	if rec.ClientID != client.ID {
 		return TokenResponse{}, oauth.InvalidGrant("refresh token was not issued to this client")
 	}
+
+	// A family has a fixed maximum age counted from its first token; past it
+	// the family is revoked and the client must authorize again. Records
+	// written before the family start was tracked fall back to the token's own
+	// issue time (its expiry minus the token TTL).
+	familyStart := rec.FamilyCreatedAt
+	if familyStart.IsZero() {
+		familyStart = rec.ExpiresAt.Add(-s.refreshTTL)
+	}
+	if !s.clock.Now().Before(familyStart.Add(s.maxFamilyAge)) {
+		if _, err := s.store.RefreshTokens().RevokeFamily(ctx, rec.FamilyID, s.clock.Now()); err != nil {
+			return TokenResponse{}, oauth.ServerError(err)
+		}
+		return TokenResponse{}, oauth.InvalidGrant("refresh token is invalid or expired")
+	}
+	// The per-token lifetime is checked after the family cap, because issuance
+	// clamps a token's expiry to the cap: checking it first would turn a
+	// rotation at the deadline into a plain expiry that leaves the family live.
 	if !s.clock.Now().Before(rec.ExpiresAt) {
 		return TokenResponse{}, oauth.InvalidGrant("refresh token is invalid or expired")
 	}
@@ -713,7 +746,7 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	if grantID == "" {
 		grantID = rotated.FamilyID
 	}
-	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", true)
+	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", familyStart, true)
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh
@@ -721,13 +754,15 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 // grant). familyID, when non-empty, is the rotation family the minted refresh
 // token joins; empty mints a fresh family whose id is the grant id. jti, when
 // non-empty, is the access token id derived from the grant (so a replay can
-// revoke it without extra storage); empty lets token.Service mint one. details
-// carries the validated RFC 9396 authorization_details JSON. delegated marks a
-// token issued on behalf of a resource owner (the RFC 9068 user_delegated
-// claim). When the Service has a token.Service it uses it for signed RFC 9068
-// access tokens; otherwise it falls back to the legacy opaque placeholder so
-// the pre-lifecycle contract tests keep passing.
-func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, grantID, familyID, jti string, delegated bool) (TokenResponse, error) {
+// revoke it without extra storage); empty lets token.Service mint one.
+// familyStart, when non-zero, is the creation time of the refresh family and
+// caps its lifetime; zero starts the cap at issuance. details carries the
+// validated RFC 9396 authorization_details JSON. delegated marks a token
+// issued on behalf of a resource owner (the RFC 9068 user_delegated claim).
+// When the Service has a token.Service it uses it for signed RFC 9068 access
+// tokens; otherwise it falls back to the legacy opaque placeholder so the
+// pre-lifecycle contract tests keep passing.
+func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, grantID, familyID, jti string, familyStart time.Time, delegated bool) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
 	if details != "" {
 		resp.AuthorizationDetails = json.RawMessage(details)
@@ -740,7 +775,12 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if s.tokens != nil {
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: oauth.DPoPKey(ctx), JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
+		x5t, err := certBinding(ctx, client, false)
+		if err != nil {
+			return TokenResponse{}, err
+		}
+		jkt := oauth.DPoPKey(ctx)
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -757,7 +797,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 	}
 
 	if withRefresh {
-		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, grantID, familyID)
+		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, grantID, familyID, familyStart)
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -770,9 +810,10 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 // When familyID is non-empty the token joins that existing rotation family
 // (used on rotation so a replay revokes the whole lineage); otherwise a fresh
 // family is minted whose id is the grant id, so ending the grant (see
-// oauth.RevokeGrant) reaches it by that id. details carries the validated
-// RFC 9396 authorization_details JSON.
-func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, grantID, familyID string) (string, error) {
+// oauth.RevokeGrant) reaches it by that id. familyStart, when non-zero, is the
+// family's creation time and caps the token's lifetime; zero starts the cap at
+// issuance. details carries the validated RFC 9396 authorization_details JSON.
+func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, grantID, familyID string, familyStart time.Time) (string, error) {
 	raw, err := s.rnd.Bytes(tokenBytes)
 	if err != nil {
 		return "", oauth.ServerError(err)
@@ -780,6 +821,16 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 	value := base64.RawURLEncoding.EncodeToString(raw)
 	if familyID == "" {
 		familyID = grantID
+	}
+	now := s.clock.Now()
+	if familyStart.IsZero() {
+		familyStart = now // a new family starts here
+	}
+	// The per-token TTL and the family cap are independent: the token expires
+	// at whichever comes first, so rotation never extends the family.
+	expires := now.Add(s.refreshTTL)
+	if cap := familyStart.Add(s.maxFamilyAge); cap.Before(expires) {
+		expires = cap
 	}
 	// RFC 9449 §5: bind a public client's refresh token to the proof key of
 	// the request. On rotation the presented key already equals the stored
@@ -798,7 +849,8 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 		Scope:                scope,
 		Audience:             audience,
 		AuthorizationDetails: details,
-		ExpiresAt:            s.clock.Now().Add(s.refreshTTL),
+		ExpiresAt:            expires,
+		FamilyCreatedAt:      familyStart,
 	}
 	if err := s.store.RefreshTokens().Create(ctx, rec); err != nil {
 		return "", oauth.ServerError(err)
@@ -882,6 +934,17 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 	}
 	presented := p.Has("client_secret")
 
+	if c.AuthMethod == oauth.MethodTLSClientAuth {
+		// RFC 8705 §2.1: the TLS handshake is the authentication; the form
+		// carries only client_id. Another credential alongside it is refused.
+		if p.Has("client_secret") || p.Has("client_assertion") {
+			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
+		}
+		if err := s.verifyTLSClientAuth(ctx, c); err != nil {
+			return oauth.Client{}, wrapAuthErr(err, false)
+		}
+		return c, nil
+	}
 	if c.AuthMethod == MethodPrivateKeyJWT || c.AuthMethod == MethodClientSecretJWT {
 		if p.Has("client_secret") {
 			return oauth.Client{}, oauth.InvalidRequest("multiple client authentication methods")
@@ -913,6 +976,44 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 		return oauth.Client{}, wrapAuthErr(err, false)
 	}
 	return c, nil
+}
+
+// verifyTLSClientAuth implements RFC 8705 §2.1 tls_client_auth: the request
+// must carry a client certificate the HTTP layer verified on the native mTLS
+// listener, and its subject must equal the client's registered DN. Every
+// failure (no certificate, no registered DN, mismatch) is the same generic
+// invalid_client, after the same dummy work as an unknown client, so a caller
+// learns nothing about why. A certificate is never matched against any client
+// but the one named by client_id.
+func (s *Service) verifyTLSClientAuth(ctx context.Context, c oauth.Client) error {
+	cert := oauth.ClientCert(ctx)
+	if cert == nil || c.TLSClientAuthSubjectDN == "" || !mtls.MatchSubject(c.TLSClientAuthSubjectDN, cert) {
+		if err := s.dummyVerify(); err != nil {
+			return err
+		}
+		return errAuthFailed
+	}
+	return nil
+}
+
+// certBinding returns the cnf.x5t#S256 thumbprint to bind an access token to,
+// or "" for an ordinary token. Tokens are certificate-bound when the client
+// registered tls_client_certificate_bound_access_tokens (RFC 8705 §3.4) or
+// force is set (a certificate-bound subject token being exchanged must not be
+// downgraded). A certificate-bound token is never minted together with a DPoP
+// key, and never without the verified certificate it binds to.
+func certBinding(ctx context.Context, client oauth.Client, force bool) (string, error) {
+	if !client.TLSClientCertificateBoundAccessTokens && !force {
+		return "", nil
+	}
+	if oauth.DPoPKey(ctx) != "" {
+		return "", oauth.InvalidRequest("a certificate-bound token cannot also be DPoP-bound")
+	}
+	cert := oauth.ClientCert(ctx)
+	if cert == nil {
+		return "", invalidClientBody("client authentication failed")
+	}
+	return mtls.Thumbprint(cert), nil
 }
 
 func (s *Service) authenticateBasic(ctx context.Context, header string, p oauth.Params) (oauth.Client, error) {

@@ -104,7 +104,7 @@ func sampleCode(hash string) oauth.AuthorizationCode {
 }
 
 func sampleRefresh(hash, family string) oauth.RefreshToken {
-	return oauth.RefreshToken{TokenHash: hash, FamilyID: family, GrantID: "grant-" + family, ClientID: "client-a", UserID: "user-1", Scope: "openid", ExpiresAt: ref.Add(24 * time.Hour)}
+	return oauth.RefreshToken{TokenHash: hash, FamilyID: family, GrantID: "grant-" + family, ClientID: "client-a", UserID: "user-1", Scope: "openid", ExpiresAt: ref.Add(24 * time.Hour), FamilyCreatedAt: ref}
 }
 
 func sampleAccessToken(jti string) oauth.AccessToken {
@@ -167,6 +167,42 @@ func testClients(t *testing.T, f Factory) {
 		assertClient(t, got, c)
 	})
 
+	t.Run("tls_client_auth client round-trips its DN and bound-token flag", func(t *testing.T) {
+		s := newStore(t, f)
+		c := oauth.Client{
+			ID: "mtls", AuthMethod: oauth.MethodTLSClientAuth, RedirectURIs: []string{"https://m.example/cb"},
+			TLSClientAuthSubjectDN: `CN=client-mtls,O=Acme\, Inc.,C=US`, TLSClientCertificateBoundAccessTokens: true,
+		}
+		mustNoErr(t, s.Clients().Create(ctx, c), "create")
+		got, err := s.Clients().Get(ctx, "mtls")
+		mustNoErr(t, err, "get")
+		if got.TLSClientAuthSubjectDN != c.TLSClientAuthSubjectDN || !got.TLSClientCertificateBoundAccessTokens {
+			t.Fatalf("mtls client = %+v, want DN %q and bound flag", got, c.TLSClientAuthSubjectDN)
+		}
+		// A client that never set them reads back unset.
+		mustNoErr(t, s.Clients().Create(ctx, sampleClient("plain")), "create plain")
+		plain, err := s.Clients().Get(ctx, "plain")
+		mustNoErr(t, err, "get plain")
+		if plain.TLSClientAuthSubjectDN != "" || plain.TLSClientCertificateBoundAccessTokens {
+			t.Fatalf("plain client = %+v, want no mTLS metadata", plain)
+		}
+	})
+
+	t.Run("mtls metadata is refused on other methods and without a valid DN", func(t *testing.T) {
+		s := newStore(t, f)
+		for name, c := range map[string]oauth.Client{
+			"dn on basic":      {ID: "a", AuthMethod: "client_secret_basic", SecretHash: "h", TLSClientAuthSubjectDN: "CN=a"},
+			"flag on basic":    {ID: "b", AuthMethod: "client_secret_basic", SecretHash: "h", TLSClientCertificateBoundAccessTokens: true},
+			"no dn":            {ID: "c", AuthMethod: oauth.MethodTLSClientAuth},
+			"malformed dn":     {ID: "d", AuthMethod: oauth.MethodTLSClientAuth, TLSClientAuthSubjectDN: "not a dn"},
+			"secret with mtls": {ID: "e", AuthMethod: oauth.MethodTLSClientAuth, SecretHash: "h", TLSClientAuthSubjectDN: "CN=e"},
+		} {
+			if err := s.Clients().Create(ctx, c); err == nil {
+				t.Errorf("%s: create accepted", name)
+			}
+		}
+	})
+
 	t.Run("duplicate id conflicts and keeps the original", func(t *testing.T) {
 		s := newStore(t, f)
 		mustNoErr(t, s.Clients().Create(ctx, sampleClient("client-a")), "create")
@@ -202,6 +238,8 @@ func assertClient(t *testing.T, got, want oauth.Client) {
 		got.ClientSecretJWT != want.ClientSecretJWT ||
 		got.AuthMethod != want.AuthMethod || got.Public != want.Public ||
 		got.RequireSignedRequestObject != want.RequireSignedRequestObject ||
+		got.TLSClientAuthSubjectDN != want.TLSClientAuthSubjectDN ||
+		got.TLSClientCertificateBoundAccessTokens != want.TLSClientCertificateBoundAccessTokens ||
 		!equalStrings(got.RedirectURIs, want.RedirectURIs) ||
 		!equalStrings(got.Scopes, want.Scopes) ||
 		!equalStrings(got.GrantTypes, want.GrantTypes) ||

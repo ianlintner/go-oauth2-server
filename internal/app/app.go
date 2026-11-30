@@ -6,6 +6,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +22,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/jwt"
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
@@ -46,6 +49,10 @@ type Options struct {
 	// Listener, when set, replaces listening on the configured address. Tests
 	// pass an ephemeral-port listener; Run takes ownership and closes it.
 	Listener net.Listener
+	// MTLSListener, when set, replaces listening on OAUTH2_MTLS_ADDR (tests).
+	// It is used only when the mTLS listener is configured; Run takes
+	// ownership and closes it. The plain TLS wrapping is still applied by Run.
+	MTLSListener net.Listener
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 	// Random seeds password hashing; crypto/rand when nil.
@@ -70,6 +77,9 @@ func Run(ctx context.Context, opts Options) error {
 		if opts.Listener != nil {
 			_ = opts.Listener.Close()
 		}
+		if opts.MTLSListener != nil {
+			_ = opts.MTLSListener.Close()
+		}
 	}
 
 	cfg, err := config.Load(opts.Getenv)
@@ -90,6 +100,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer func() { _ = st.Close() }()
 
+	var seedClientCA []byte
 	if cfg.ConformanceMode {
 		seed, err := conformance.LoadSeed(cfg.ConformanceSeed)
 		if err != nil {
@@ -101,6 +112,9 @@ func Run(ctx context.Context, opts Options) error {
 		if seed.Issuer != cfg.Issuer {
 			closeListener()
 			return fmt.Errorf("conformance seed issuer %q does not match OAUTH2_ISSUER %q", seed.Issuer, cfg.Issuer)
+		}
+		if seed.MTLS != nil {
+			seedClientCA = []byte(seed.MTLS.ClientCA)
 		}
 		if err := conformance.Apply(ctx, st, rnd, seed); err != nil {
 			closeListener()
@@ -172,12 +186,40 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 
+	// Native RFC 8705 mTLS listener: all trust material is validated before
+	// either port is opened.
+	var (
+		mtlsPool *x509.CertPool
+		mtlsTLS  *tls.Config
+	)
+	if cfg.MTLSEnabled() {
+		mtlsPool, mtlsTLS, err = mtlsConfig(cfg, seedClientCA)
+		if err != nil {
+			closeListener()
+			return err
+		}
+	}
+
 	listener := opts.Listener
 	if listener == nil {
 		listener, err = net.Listen("tcp", cfg.Addr)
 		if err != nil {
+			closeListener()
 			return fmt.Errorf("listen on %s: %w", cfg.Addr, err)
 		}
+	}
+	var mtlsListener net.Listener
+	if cfg.MTLSEnabled() {
+		mtlsListener = opts.MTLSListener
+		if mtlsListener == nil {
+			mtlsListener, err = net.Listen("tcp", cfg.MTLSAddr)
+			if err != nil {
+				_ = listener.Close()
+				return fmt.Errorf("listen on %s: %w", cfg.MTLSAddr, err)
+			}
+		}
+	} else if opts.MTLSListener != nil {
+		_ = opts.MTLSListener.Close()
 	}
 
 	var metrics *observability.Metrics
@@ -197,6 +239,7 @@ func Run(ctx context.Context, opts Options) error {
 		Metrics:     metrics,
 		Ping:        st.Ping,
 		Conformance: cfg.ConformanceMode,
+		MTLSBaseURL: cfg.MTLSBaseURL,
 		Service:     svc,
 		Sessions:    sessions,
 		Issuer:      cfg.Issuer,
@@ -213,7 +256,24 @@ func Run(ctx context.Context, opts Options) error {
 	}))
 	srv := newServer(handler, cfg)
 
-	serveErr := make(chan error, 1)
+	serveErr := make(chan error, 2)
+	var mtlsSrv *http.Server
+	pending := 1
+	if mtlsListener != nil {
+		// The same handler, wrapped so only this listener's TLS connections
+		// can yield a client certificate.
+		mtlsSrv = newServer(server.WithClientCertificate(handler, mtlsPool), cfg)
+		mtlsSrv.TLSConfig = mtlsTLS
+		pending = 2
+		go func() {
+			log.Info("oauth2-server mTLS listening", "addr", mtlsListener.Addr().String())
+			if err := mtlsSrv.Serve(tls.NewListener(mtlsListener, mtlsTLS)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErr <- err
+				return
+			}
+			serveErr <- nil
+		}()
+	}
 	go func() {
 		// The listener is already open, so the logged address is the real one
 		// (important when :0 is requested by CI).
@@ -227,16 +287,64 @@ func Run(ctx context.Context, opts Options) error {
 
 	select {
 	case err := <-serveErr:
+		// One listener ended on its own: stop the other, then report.
+		_ = srv.Close()
+		if mtlsSrv != nil {
+			_ = mtlsSrv.Close()
+		}
 		return err
 	case <-ctx.Done():
 		log.Info("shutdown signal received, draining connections")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+		var shutdownErr error
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("graceful shutdown: %w", err)
+			shutdownErr = fmt.Errorf("graceful shutdown: %w", err)
 		}
-		return <-serveErr
+		if mtlsSrv != nil {
+			if err := mtlsSrv.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
+				shutdownErr = fmt.Errorf("graceful shutdown: %w", err)
+			}
+		}
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		var serveResult error
+		for range pending {
+			if err := <-serveErr; err != nil && serveResult == nil {
+				serveResult = err
+			}
+		}
+		return serveResult
 	}
+}
+
+// mtlsConfig builds the trust anchor and TLS configuration of the mTLS
+// listener. The CA is the configured file, or in conformance mode the seed's
+// public mtls.client_ca; having both (or neither) is ambiguous and refused.
+func mtlsConfig(cfg config.Config, seedCA []byte) (*x509.CertPool, *tls.Config, error) {
+	var (
+		pool *x509.CertPool
+		err  error
+	)
+	switch {
+	case cfg.MTLSClientCAFile != "" && seedCA != nil:
+		return nil, nil, errors.New("mTLS client CA is set both by OAUTH2_MTLS_CLIENT_CA_FILE and the conformance seed; refusing the ambiguous trust anchor")
+	case cfg.MTLSClientCAFile != "":
+		pool, err = mtls.LoadCAFile(cfg.MTLSClientCAFile)
+	case seedCA != nil:
+		pool, err = mtls.ParseCAPool(seedCA)
+	default:
+		return nil, nil, errors.New("mTLS listener enabled but no client CA is configured (OAUTH2_MTLS_CLIENT_CA_FILE or the conformance seed's mtls.client_ca)")
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("mtls client CA: %w", err)
+	}
+	tlsCfg, err := mtls.ServerConfig(cfg.MTLSCert, cfg.MTLSKey, pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pool, tlsCfg, nil
 }
 
 // readHeaderTimeout bounds how long a client may take to send request headers.

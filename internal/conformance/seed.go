@@ -16,9 +16,11 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
 	"gopkg.in/yaml.v3"
@@ -30,6 +32,14 @@ type Seed struct {
 	SigningKeys []SigningKey `yaml:"signingKeys"`
 	Clients     []Client     `yaml:"clients"`
 	Users       []User       `yaml:"users"`
+	// MTLS is the optional SUT interface v2 `mtls` trust anchor.
+	MTLS *MTLS `yaml:"mtls"`
+}
+
+// MTLS carries the public CA certificate the mTLS listener trusts for client
+// certificates (contract section 7.6). The seed never carries a private key.
+type MTLS struct {
+	ClientCA string `yaml:"client_ca"`
 }
 
 // SigningKey names a key the SUT must provision. The seed carries no key
@@ -53,6 +63,10 @@ type Client struct {
 	AllowedActors           []string       `yaml:"allowed_actors"`
 	JWKS                    map[string]any `yaml:"jwks"`
 	JWKSURI                 string         `yaml:"jwks_uri"`
+	// TLSClientAuthSubjectDN and TLSClientCertificateBoundAccessTokens are the
+	// RFC 8705 registration metadata (contract section 7.6).
+	TLSClientAuthSubjectDN                string `yaml:"tls_client_auth_subject_dn"`
+	TLSClientCertificateBoundAccessTokens bool   `yaml:"tls_client_certificate_bound_access_tokens"`
 }
 
 // User is a seeded resource owner.
@@ -137,6 +151,15 @@ func (s *Seed) validate() error {
 		}
 	}
 
+	if s.MTLS != nil {
+		if !strings.HasPrefix(s.MTLS.ClientCA, "-----BEGIN CERTIFICATE-----") || strings.Contains(s.MTLS.ClientCA, "PRIVATE KEY") {
+			return errors.New("mtls.client_ca must be a PEM CA certificate and must not contain a private key")
+		}
+		if _, err := mtls.ParseCAPool([]byte(s.MTLS.ClientCA)); err != nil {
+			return fmt.Errorf("mtls.client_ca: %w", err)
+		}
+	}
+
 	clientIDs := make(map[string]bool, len(s.Clients))
 	for i, c := range s.Clients {
 		if err := c.validate(); err != nil {
@@ -203,9 +226,12 @@ func (c Client) validate() error {
 	}
 
 	switch c.TokenEndpointAuthMethod {
-	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodClientSecretJWT:
+	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodClientSecretJWT, oauth.MethodTLSClientAuth:
 	default:
-		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt or client_secret_jwt", c.TokenEndpointAuthMethod)
+		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt, client_secret_jwt or tls_client_auth", c.TokenEndpointAuthMethod)
+	}
+	if c.TokenEndpointAuthMethod != oauth.MethodTLSClientAuth && (c.TLSClientAuthSubjectDN != "" || c.TLSClientCertificateBoundAccessTokens) {
+		return errors.New("tls_client_auth_subject_dn and tls_client_certificate_bound_access_tokens require token_endpoint_auth_method tls_client_auth")
 	}
 
 	if c.Public {
@@ -223,6 +249,13 @@ func (c Client) validate() error {
 	// "confidential" client or a secret nothing will check.
 	method := c.TokenEndpointAuthMethod
 	switch {
+	case method == oauth.MethodTLSClientAuth:
+		if c.ClientSecret != "" || len(c.JWKS) > 0 || c.JWKSURI != "" {
+			return errors.New("tls_client_auth client must not have a client_secret or jwks")
+		}
+		if _, err := mtls.ParseDN(c.TLSClientAuthSubjectDN); err != nil {
+			return fmt.Errorf("tls_client_auth requires a valid RFC 4514 tls_client_auth_subject_dn: %w", err)
+		}
 	case method == oauth.MethodPrivateKeyJWT:
 		if c.ClientSecret != "" {
 			return errors.New("private_key_jwt client must not have a client_secret")
@@ -311,6 +344,8 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 				rec.JWKS = string(raw)
 			}
 			rec.JWKSURI = c.JWKSURI
+			rec.TLSClientAuthSubjectDN = c.TLSClientAuthSubjectDN
+			rec.TLSClientCertificateBoundAccessTokens = c.TLSClientCertificateBoundAccessTokens
 			if c.ClientSecret != "" {
 				h, err := secret.Hash(rnd, c.ClientSecret)
 				if err != nil {

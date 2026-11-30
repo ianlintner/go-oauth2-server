@@ -54,6 +54,12 @@ type Deps struct {
 	DPoPNonces         *dpop.NonceSource
 	DPoPNonceResources bool
 
+	// MTLSBaseURL is the https origin of the native RFC 8705 mTLS listener,
+	// set only when that listener is enabled. It switches on tls_client_auth
+	// and certificate-bound-token metadata and, in conformance mode, the
+	// /conformance/capabilities advertisement. Empty leaves mTLS off.
+	MTLSBaseURL string
+
 	// Logger receives internal error causes, which are never sent to clients.
 	Logger *slog.Logger
 
@@ -84,6 +90,10 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /health", health.NewReadyHandler(ping, d.Conformance))
 	if d.Metrics != nil {
 		mux.Handle("GET /metrics", d.Metrics.Handler())
+	}
+
+	if d.Conformance {
+		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL))
 	}
 
 	if d.Service != nil && d.Sessions != nil {
