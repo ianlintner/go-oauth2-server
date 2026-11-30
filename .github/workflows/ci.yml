@@ -96,9 +96,13 @@ jobs:
       - name: Runner self-test (match exits 0, mismatch exits 1)
         run: scripts/contract-selftest.sh .contract
 
-      # Live conformance: start this server in test mode and run the pinned
-      # contract's core profile plus the supplementary scenarios against it.
-      # A stable failure fails the check, so a grant-flow regression cannot be
-      # swept under the self-test (which only proves the runner's wiring).
-      - name: Run the core profile against the Go server
+      # Live conformance: start this server in test mode and run all five of the
+      # pinned contract's profiles against it. The RFC 8705 mTLS scenarios need
+      # synthetic certificates and a TLS listener, which the runner only sets up
+      # when OAUTH2_CONFORMANCE_MTLS_FIXTURES is set (opt-in by default), so CI
+      # opts in. A stable failure fails the check, so a grant-flow regression
+      # cannot be swept under the self-test (which only proves the runner's wiring).
+      - name: Run all five profiles against the Go server (with mTLS fixtures)
+        env:
+          OAUTH2_CONFORMANCE_MTLS_FIXTURES: "1"
         run: scripts/conformance-run.sh .contract
