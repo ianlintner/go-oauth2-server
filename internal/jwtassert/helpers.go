@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
@@ -70,6 +71,9 @@ func AcceptedAudience(claims map[string]any, allowed []string, endpoint, issuer 
 // registration). Verification-time checks still apply: this is defence in
 // depth, not a replacement for ValidateJWKS.
 func ValidateClientRegistration(c oauth.Client) error {
+	if err := validateMTLSRegistration(c); err != nil {
+		return err
+	}
 	if c.JWKS == "" && c.JWKSURI == "" {
 		if c.AuthMethod == oauth.MethodPrivateKeyJWT {
 			return oauth.InvalidClientMetadata("private_key_jwt requires jwks or jwks_uri")
@@ -95,6 +99,29 @@ func ValidateClientRegistration(c oauth.Client) error {
 		}
 	}
 	return oauth.InvalidClientMetadata("jwks has no usable verification key")
+}
+
+// validateMTLSRegistration enforces the RFC 8705 registration invariants: a
+// tls_client_auth client has a parseable subject DN, a confidential client
+// with no secret or keys; the DN and certificate-bound-token flag exist only on
+// such a client.
+func validateMTLSRegistration(c oauth.Client) error {
+	if c.AuthMethod != oauth.MethodTLSClientAuth {
+		if c.TLSClientAuthSubjectDN != "" {
+			return oauth.InvalidClientMetadata("tls_client_auth_subject_dn requires tls_client_auth")
+		}
+		if c.TLSClientCertificateBoundAccessTokens {
+			return oauth.InvalidClientMetadata("tls_client_certificate_bound_access_tokens requires tls_client_auth")
+		}
+		return nil
+	}
+	if c.Public || c.SecretHash != "" || c.JWKS != "" || c.JWKSURI != "" {
+		return oauth.InvalidClientMetadata("tls_client_auth is a confidential method without a secret or keys")
+	}
+	if _, err := mtls.ParseDN(c.TLSClientAuthSubjectDN); err != nil {
+		return oauth.InvalidClientMetadata("tls_client_auth requires a valid RFC 4514 tls_client_auth_subject_dn")
+	}
+	return nil
 }
 
 // AssertionIssuer reads the UNVERIFIED `iss` claim to select the trusted

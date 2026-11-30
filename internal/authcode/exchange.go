@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
@@ -153,12 +154,19 @@ func (s *Service) tokenExchange(ctx context.Context, client oauth.Client, p oaut
 	// A sender-constrained subject was already matched to the presented
 	// proof; the new token is bound to whatever proof accompanies this
 	// request, so a bound subject never becomes a bearer.
+	// A certificate-bound subject token was matched to the presented
+	// certificate, and the new token is bound to it as well.
+	x5t, err := certBinding(ctx, client, subject.X5tS256 != "")
+	if err != nil {
+		return TokenResponse{}, err
+	}
 	at, err := s.tokens.Issue(ctx, token.IssueParams{
 		ClientID: client.ID,
 		Subject:  subject.Subject,
 		Scope:    scope,
 		Audience: audience,
 		JKT:      oauth.DPoPKey(ctx),
+		X5tS256:  x5t,
 		Act:      act,
 	})
 	if err != nil {
@@ -185,6 +193,14 @@ func (s *Service) resolveExchangeToken(ctx context.Context, which, raw string) (
 	}
 	if t.JKT != "" && subtle.ConstantTimeCompare([]byte(t.JKT), []byte(oauth.DPoPKey(ctx))) != 1 {
 		return token.VerifiedToken{}, oauth.InvalidGrant(which + "_token is sender-constrained; a matching DPoP proof is required")
+	}
+	if t.X5tS256 != "" {
+		// RFC 8705 §3: a certificate-bound token is honored only with the
+		// certificate it is bound to.
+		cert := oauth.ClientCert(ctx)
+		if cert == nil || subtle.ConstantTimeCompare([]byte(t.X5tS256), []byte(mtls.Thumbprint(cert))) != 1 {
+			return token.VerifiedToken{}, oauth.InvalidGrant(which + "_token is certificate-bound; the matching client certificate is required")
+		}
 	}
 	return t, nil
 }
