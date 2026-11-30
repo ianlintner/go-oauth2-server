@@ -201,6 +201,10 @@ func UseDPoPNonce() *Error {
 	return newError(CodeUseDPoPNonce, "authorization server requires a DPoP nonce; retry with the DPoP-Nonce header value")
 }
 
+// NewError builds an error with an arbitrary code, for protocol extensions
+// (such as OIDC's login_required) that have no dedicated constructor.
+func NewError(code Code, description string) *Error { return newError(code, description) }
+
 // AccessDenied builds an access_denied error.
 func AccessDenied(description string) *Error { return newError(CodeAccessDenied, description) }
 
