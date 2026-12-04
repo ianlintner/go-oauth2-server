@@ -334,3 +334,36 @@ users:
 		t.Fatalf("seeded scopes = %v, want only read", a.Scopes)
 	}
 }
+
+func TestLoadAndApplyClientSecretJWTSeed(t *testing.T) {
+	body := `
+issuer: http://localhost:8080
+clients:
+  - client_id: jwt-client
+    client_secret: test-only-hmac-secret
+    token_endpoint_auth_method: client_secret_jwt
+    redirect_uris: [https://client.example/callback]
+users:
+  - username: alice
+    password: test-only-password
+`
+	seed, err := conformance.LoadSeed(writeSeed(t, body))
+	if err != nil {
+		t.Fatalf("LoadSeed: %v", err)
+	}
+	st, err := sqlite.Open(sqlite.MemoryDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := conformance.Apply(context.Background(), st, oauth.CryptoRandom{}, seed); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	c, err := st.Clients().Get(context.Background(), "jwt-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AuthMethod != "client_secret_jwt" || c.ClientSecretJWT != "test-only-hmac-secret" {
+		t.Fatalf("client = %+v", c)
+	}
+}

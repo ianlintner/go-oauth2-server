@@ -226,9 +226,9 @@ func (c Client) validate() error {
 	}
 
 	switch c.TokenEndpointAuthMethod {
-	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodTLSClientAuth:
+	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodClientSecretJWT, oauth.MethodTLSClientAuth:
 	default:
-		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt or tls_client_auth", c.TokenEndpointAuthMethod)
+		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt, client_secret_jwt or tls_client_auth", c.TokenEndpointAuthMethod)
 	}
 	if c.TokenEndpointAuthMethod != oauth.MethodTLSClientAuth && (c.TLSClientAuthSubjectDN != "" || c.TLSClientCertificateBoundAccessTokens) {
 		return errors.New("tls_client_auth_subject_dn and tls_client_certificate_bound_access_tokens require token_endpoint_auth_method tls_client_auth")
@@ -272,12 +272,15 @@ func (c Client) validate() error {
 		}); err != nil {
 			return fmt.Errorf("private_key_jwt client metadata: %w", err)
 		}
-	case method == "client_secret_basic" || method == "client_secret_post":
+	case method == "client_secret_basic" || method == "client_secret_post" || method == oauth.MethodClientSecretJWT:
 		if c.ClientSecret == "" {
 			return fmt.Errorf("token_endpoint_auth_method %s requires client_secret", method)
 		}
+		if method == oauth.MethodClientSecretJWT && (len(c.JWKS) > 0 || c.JWKSURI != "") {
+			return fmt.Errorf("%s must not carry jwks or jwks_uri", method)
+		}
 	case c.ClientSecret != "":
-		return errors.New("client_secret requires token_endpoint_auth_method client_secret_basic or client_secret_post")
+		return errors.New("client_secret requires token_endpoint_auth_method client_secret_basic, client_secret_post or client_secret_jwt")
 	default:
 		return errors.New("a client with no client_secret must set public: true")
 	}
@@ -349,6 +352,11 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 					return fmt.Errorf("hash secret of client %q: %w", c.ClientID, err)
 				}
 				rec.SecretHash = h
+				// client_secret_jwt signs with the issued secret itself; the
+				// argon2id hash is one-way and cannot key the HMAC.
+				if rec.AuthMethod == oauth.MethodClientSecretJWT {
+					rec.ClientSecretJWT = c.ClientSecret
+				}
 			}
 			if err := tx.Clients().Create(ctx, rec); err != nil {
 				return fmt.Errorf("seed client %q: %w", c.ClientID, err)

@@ -85,7 +85,7 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 		method = MethodBasic // RFC 7591 default is client_secret_basic
 	}
 	switch method {
-	case MethodBasic, MethodPost, "none", oauth.MethodPrivateKeyJWT:
+	case MethodBasic, MethodPost, "none", oauth.MethodPrivateKeyJWT, oauth.MethodClientSecretJWT:
 	default:
 		return RegistrationResponse{}, oauth.InvalidClientMetadata("token_endpoint_auth_method is not supported")
 	}
@@ -157,6 +157,11 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 			return RegistrationResponse{}, oauth.ServerError(err)
 		}
 		resp.ClientSecret = sec
+		// A client_secret_jwt assertion is keyed by the issued secret itself,
+		// so keep a copy alongside the argon2id verifier used by basic/post.
+		if method == oauth.MethodClientSecretJWT {
+			rec.ClientSecretJWT = sec
+		}
 		// 0 = the secret does not expire (RFC 7591 §3.2.1).
 		resp.ClientSecretExpiresAt = 0
 	}
