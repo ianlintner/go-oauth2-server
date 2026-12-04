@@ -5,9 +5,25 @@
 #
 # usage: scripts/conformance-run.sh [CONTRACT_DIR]            (default: .contract)
 #
+#   CONFORMANCE_PROFILE=sender-constrained
+#     - optional: run just one profile (default: all five, in the order below)
+#
 #   SUT=go    (default) build and start this repository's server
 #   SUT=rust  start the Rust reference; RUST_SUT_BIN must name a prebuilt
 #             rust_oauth2_server binary (the Rust repo is never modified)
+#
+# Optional RFC 8705 mTLS run (opt-in, Go SUT only):
+#   OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract
+#     - generates the pinned contract's deterministic synthetic certificates
+#       (examples/mtls/generate.py) into a scratch dir, starts the Go SUT's
+#       native mTLS listener on a second free port, and passes --sut-config to
+#       the runner. Private keys stay mode 0600 in the scratch dir and are
+#       deleted on exit; only the public CA from the seed is used.
+#   OAUTH2_CONFORMANCE_MTLS_FIXTURE_DIR=/path/to/generated/fixtures
+#     - reuse an already generated set instead of generating one; the run fails
+#       closed if any certificate/key path is missing.
+#   OAUTH2_CONFORMANCE_MTLS_PORT=PORT
+#     - optional fixed TLS listener port (must differ from CONFORMANCE_PORT).
 #
 # The SUT is started in conformance mode (seed + test login) on a
 # kernel-assigned port with in-memory storage. The runner is the contract's
@@ -36,7 +52,75 @@ cleanup() {
 trap cleanup EXIT
 
 # Ask the kernel for a free port so a stray listener can never answer for us.
-port="${CONFORMANCE_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
+free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+port="${CONFORMANCE_PORT:-$(free_port)}"
+
+# Optional mTLS run. Off by default: the ordinary profiles never see a new flag
+# or listener. Any other value fails closed instead of silently disabling it.
+mtls=0
+case "${OAUTH2_CONFORMANCE_MTLS_FIXTURES:-0}" in
+  0|false|FALSE|no|NO|"") mtls=0 ;;
+  1|true|TRUE|yes|YES) mtls=1 ;;
+  *) echo "OAUTH2_CONFORMANCE_MTLS_FIXTURES must be 1 to opt in (or 0/unset)" >&2; exit 1 ;;
+esac
+sut_config_flag=()
+mtls_env=()
+mtls_fixture_dir=""
+mtls_port=""
+if [ "$mtls" -eq 1 ]; then
+  [ "$sut" = go ] || { echo "OAUTH2_CONFORMANCE_MTLS_FIXTURES needs SUT=go (native mTLS listener)" >&2; exit 1; }
+  generator="$contract_dir/examples/mtls/generate.py"
+  [ -f "$generator" ] || { echo "pinned contract lacks examples/mtls/generate.py; cannot run mTLS fixtures" >&2; exit 1; }
+
+  mtls_port="${OAUTH2_CONFORMANCE_MTLS_PORT:-}"
+  if [ -z "$mtls_port" ]; then mtls_port="$(free_port)"; fi
+  case "$mtls_port" in
+    ''|*[!0-9]*) echo "OAUTH2_CONFORMANCE_MTLS_PORT must be a numeric port" >&2; exit 1 ;;
+  esac
+  [ "$mtls_port" != "$port" ] || { echo "OAUTH2_CONFORMANCE_MTLS_PORT must differ from the HTTP port ($port)" >&2; exit 1; }
+
+  reuse_fixtures="${OAUTH2_CONFORMANCE_MTLS_FIXTURE_DIR:-}"
+  if [ -n "$reuse_fixtures" ]; then
+    [ -d "$reuse_fixtures" ] || { echo "OAUTH2_CONFORMANCE_MTLS_FIXTURE_DIR is not a directory: $reuse_fixtures" >&2; exit 1; }
+    mtls_fixture_dir="$(cd "$reuse_fixtures" && pwd)"
+  else
+    mtls_fixture_dir="$work/mtls-fixtures"
+    # The generator derives keys from documented public labels and verifies the
+    # regenerated public CA against the pinned seed; no key is ever echoed here.
+    python3 "$generator" --out "$mtls_fixture_dir" \
+      --seed "$contract_dir/examples/seed.yaml" \
+      --base-url "https://127.0.0.1:${mtls_port}"
+  fi
+
+  # Fail closed on any missing certificate/key path, before starting a server.
+  for f in ca.pem server.pem server.key.pem \
+           client-cert-a.pem client-cert-a.key.pem \
+           client-cert-b.pem client-cert-b.key.pem \
+           client-cert-wrong-dn.pem client-cert-wrong-dn.key.pem \
+           sut-config.yaml; do
+    [ -s "$mtls_fixture_dir/$f" ] || { echo "mTLS fixture missing or empty: $f (opt-in fails closed)" >&2; exit 1; }
+  done
+  for f in "$mtls_fixture_dir"/*.key.pem; do
+    mode="$(stat -c '%a' "$f")"
+    case "$mode" in
+      600|400) ;;
+      *) echo "mTLS private key $(basename "$f") has mode $mode; expected 0600 or stricter" >&2; exit 1 ;;
+    esac
+  done
+
+  # In conformance mode the listener's client trust anchor is the public
+  # mtls.client_ca in the pinned seed. Setting OAUTH2_MTLS_CLIENT_CA_FILE too
+  # is ambiguous and refused by the Go config, so it is deliberately omitted.
+  mtls_env=(
+    "OAUTH2_MTLS_ADDR=127.0.0.1:${mtls_port}"
+    "OAUTH2_MTLS_CERT=${mtls_fixture_dir}/server.pem"
+    "OAUTH2_MTLS_KEY=${mtls_fixture_dir}/server.key.pem"
+    "OAUTH2_MTLS_BASE_URL=https://127.0.0.1:${mtls_port}"
+  )
+  sut_config_flag=(--sut-config "${mtls_fixture_dir}/sut-config.yaml")
+fi
 
 # The contract's reference seed is used as is: its issuer
 # (http://localhost:8080) is asserted literally by the iss and metadata
@@ -56,6 +140,7 @@ case "$sut" in
     go build -o "$work/oauth2-server" ./cmd/oauth2-server
     printf 'placeholder-key-material' >"$work/signing.key"
     chmod 600 "$work/signing.key"
+    env \
     OAUTH2_ADDR="127.0.0.1:${port}" \
     OAUTH2_ENVIRONMENT=test \
     OAUTH2_ISSUER="$issuer" \
@@ -64,6 +149,7 @@ case "$sut" in
     OAUTH2_COOKIE_SECURE=false \
     OAUTH2_CONFORMANCE_MODE=1 \
     OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" \
+      "${mtls_env[@]}" \
       "$work/oauth2-server" >"$work/server.log" 2>&1 &
     pid=$!
     ;;
@@ -98,42 +184,41 @@ for _ in $(seq 1 100); do
 done
 [ "$ready" -eq 1 ] || { echo "FAIL: server never became ready" >&2; cat "$work/server.log" >&2; exit 1; }
 
+if [ "$mtls" -eq 1 ]; then
+  mtls_ready=0
+  for _ in $(seq 1 100); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "FAIL: server exited before the mTLS listener became ready; log:" >&2
+      cat "$work/server.log" >&2
+      exit 1
+    fi
+    # --cacert is the generated *public* CA; never print key material.
+    if curl -fsS --cacert "$mtls_fixture_dir/ca.pem" "https://127.0.0.1:${mtls_port}/health" >/dev/null 2>&1; then mtls_ready=1; break; fi
+    sleep 0.1
+  done
+  [ "$mtls_ready" -eq 1 ] || { echo "FAIL: mTLS listener never became ready" >&2; cat "$work/server.log" >&2; exit 1; }
+  echo "mTLS listener ready at https://127.0.0.1:${mtls_port} (public CA from pinned seed)"
+fi
+
 # One scenario tree: the contract's plus the supplementary ones.
 mkdir -p "$work/scenarios/local"
 cp -R "$contract_dir/scenarios/." "$work/scenarios/"
 cp -R "$repo_root/conformance/scenarios/." "$work/scenarios/local/"
 
-echo "== contract runner: core profile against the ${sut} server (port ${port}) =="
-pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
-  --base-url "http://127.0.0.1:${port}" \
-  --scenarios "$work/scenarios" \
-  --profile core \
-  --implementation "${sut}-oauth2-server"
+profiles=(core token-lifecycle oidc-basic extended-grants sender-constrained)
+if [ -n "${CONFORMANCE_PROFILE:-}" ]; then
+  case "$CONFORMANCE_PROFILE" in
+    core|token-lifecycle|oidc-basic|extended-grants|sender-constrained) profiles=("$CONFORMANCE_PROFILE") ;;
+    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]}" >&2; exit 1 ;;
+  esac
+fi
 
-echo "== contract runner: token-lifecycle profile against the ${sut} server (port ${port}) =="
-pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
-  --base-url "http://127.0.0.1:${port}" \
-  --scenarios "$work/scenarios" \
-  --profile token-lifecycle \
-  --implementation "${sut}-oauth2-server"
-
-echo "== contract runner: oidc-basic profile against the ${sut} server (port ${port}) =="
-pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
-  --base-url "http://127.0.0.1:${port}" \
-  --scenarios "$work/scenarios" \
-  --profile oidc-basic \
-  --implementation "${sut}-oauth2-server"
-
-echo "== contract runner: extended-grants profile against the ${sut} server (port ${port}) =="
-pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
-  --base-url "http://127.0.0.1:${port}" \
-  --scenarios "$work/scenarios" \
-  --profile extended-grants \
-  --implementation "${sut}-oauth2-server"
-
-echo "== contract runner: sender-constrained profile against the ${sut} server (port ${port}) =="
-pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
-  --base-url "http://127.0.0.1:${port}" \
-  --scenarios "$work/scenarios" \
-  --profile sender-constrained \
-  --implementation "${sut}-oauth2-server"
+for profile in "${profiles[@]}"; do
+  echo "== contract runner: ${profile} profile against the ${sut} server (port ${port}) =="
+  pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
+    --base-url "http://127.0.0.1:${port}" \
+    --scenarios "$work/scenarios" \
+    --profile "$profile" \
+    "${sut_config_flag[@]}" \
+    --implementation "${sut}-oauth2-server"
+done

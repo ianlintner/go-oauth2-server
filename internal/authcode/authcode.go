@@ -1297,6 +1297,19 @@ func (s *Service) authenticateUser(ctx context.Context, username, password strin
 	return u, nil
 }
 
+// UserByID resolves a user by its stable identifier (a token subject). ok is
+// false when no such user exists.
+func (s *Service) UserByID(ctx context.Context, id string) (u oauth.User, ok bool, err error) {
+	u, err = s.store.Users().GetByID(ctx, id)
+	switch {
+	case errors.Is(err, oauth.ErrNotFound):
+		return oauth.User{}, false, nil
+	case err != nil:
+		return oauth.User{}, false, oauth.ServerError(err)
+	}
+	return u, true, nil
+}
+
 // UserByUsername resolves the user named by a verified session. A user that
 // no longer exists is reported as ErrInvalidCredentials so a stale session
 // simply sends the browser back to login.
