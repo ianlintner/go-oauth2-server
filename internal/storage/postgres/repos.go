@@ -74,9 +74,9 @@ func (r *clientRepo) Create(ctx context.Context, c oauth.Client) error {
 		certBound = 1
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Name, c.SecretHash, c.AuthMethod, public,
+		`INSERT INTO clients (id, name, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, public,
 		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
 		c.JWKS, c.JWKSURI, requireSigned, c.TLSClientAuthSubjectDN, certBound)
 	return createErr(err)
@@ -90,9 +90,9 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		resources, actors                string
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens
+		`SELECT id, name, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens
 		 FROM clients WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound)
+		Scan(&c.ID, &c.Name, &c.SecretHash, &c.ClientSecretJWT, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Client{}, oauth.ErrNotFound
 	}

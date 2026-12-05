@@ -67,13 +67,16 @@ func newStore(t *testing.T, f Factory) oauth.Store {
 
 func sampleClient(id string) oauth.Client {
 	return oauth.Client{
-		ID:           id,
-		Name:         "Client " + id,
-		SecretHash:   "hash-" + id,
-		AuthMethod:   "client_secret_basic",
-		RedirectURIs: []string{"https://client.example/callback", "https://client.example/other"},
-		Scopes:       []string{"openid", "profile"},
-		GrantTypes:   []string{"authorization_code", "refresh_token"},
+		ID:         id,
+		Name:       "Client " + id,
+		SecretHash: "hash-" + id,
+		// Only client_secret_jwt clients carry the verifier key; the contract
+		// round trip proves it survives both SQLite and Postgres storage.
+		ClientSecretJWT: "shared-secret-" + id,
+		AuthMethod:      "client_secret_basic",
+		RedirectURIs:    []string{"https://client.example/callback", "https://client.example/other"},
+		Scopes:          []string{"openid", "profile"},
+		GrantTypes:      []string{"authorization_code", "refresh_token"},
 		// Non-empty so the contract proves the actor allow-list persists.
 		AllowedActors: []string{"actor-1", "actor-2"},
 		// Non-default so the contract proves the RFC 9101 flag persists.
@@ -232,6 +235,7 @@ func testClients(t *testing.T, f Factory) {
 func assertClient(t *testing.T, got, want oauth.Client) {
 	t.Helper()
 	if got.ID != want.ID || got.Name != want.Name || got.SecretHash != want.SecretHash ||
+		got.ClientSecretJWT != want.ClientSecretJWT ||
 		got.AuthMethod != want.AuthMethod || got.Public != want.Public ||
 		got.RequireSignedRequestObject != want.RequireSignedRequestObject ||
 		got.TLSClientAuthSubjectDN != want.TLSClientAuthSubjectDN ||

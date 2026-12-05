@@ -23,7 +23,10 @@ var (
 // MethodPrivateKeyJWT is RFC 7523 §2.2 client authentication. It lives here
 // so registration validators in every layer can name it without importing
 // authcode or jwtassert.
-const MethodPrivateKeyJWT = "private_key_jwt"
+const (
+	MethodPrivateKeyJWT   = "private_key_jwt"
+	MethodClientSecretJWT = "client_secret_jwt"
+)
 
 // MethodTLSClientAuth is the RFC 8705 §2.1 PKI mutual-TLS client
 // authentication method: the client presents a certificate that chains to the
@@ -33,14 +36,20 @@ const MethodTLSClientAuth = "tls_client_auth"
 // Client is a registered OAuth client. SecretHash is a password hash, never a
 // plaintext secret; it is empty for public clients.
 type Client struct {
-	ID           string
-	Name         string
-	SecretHash   string
-	AuthMethod   string // none | client_secret_basic | client_secret_post
-	Public       bool
-	RedirectURIs []string
-	Scopes       []string
-	GrantTypes   []string
+	ID         string
+	Name       string
+	SecretHash string
+	// ClientSecretJWT is the raw secret used as the HMAC key to verify
+	// client_secret_jwt assertions (RFC 7523 §2.2). It is populated only for
+	// clients registered with that method, is never returned by an API, and is
+	// never accepted for client_secret_basic/post. Argon2id SecretHash remains
+	// the verifier for password-based methods.
+	ClientSecretJWT string
+	AuthMethod      string // none | client_secret_basic | client_secret_post | private_key_jwt | client_secret_jwt
+	Public          bool
+	RedirectURIs    []string
+	Scopes          []string
+	GrantTypes      []string
 	// Resources are the resource indicators (RFC 8707) the client may request
 	// as the audience of an access token. The issuer itself is always
 	// permitted and need not be listed.
