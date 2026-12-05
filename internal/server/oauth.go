@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
@@ -111,7 +112,21 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
 	}
+	// prompt (OIDC Core §3.1.2.1). prompt=login forces re-authentication even
+	// with a live session; a request object's prompt cannot be stripped from
+	// the carried signed object without looping, so only the query form is
+	// honored.
+	prompts := strings.Fields(eff.Get("prompt"))
+	if loggedIn && !fromObject && slices.Contains(prompts, "login") && h.loginEnabled {
+		loggedIn = false
+	}
 	if !loggedIn {
+		// prompt=none must never show a login page: report login_required to
+		// the validated redirect URI with state (OIDC Core §3.1.2.6).
+		if slices.Contains(prompts, "none") {
+			h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
+			return
+		}
 		if !h.loginEnabled {
 			h.redirectError(w, r, redirectURI, req.State,
 				oauth.AccessDenied("no resource owner login is available"))
@@ -280,9 +295,19 @@ func nonEmpty(s string) []string {
 func canonicalQuery(p oauth.Params) string {
 	v := url.Values{}
 	for _, name := range authorizeParamNames {
-		if p.Has(name) {
-			v.Set(name, p.Get(name))
+		if !p.Has(name) {
+			continue
 		}
+		val := p.Get(name)
+		if name == "prompt" {
+			// prompt=login is one-shot: carrying it would force the user to
+			// authenticate again after every login (OIDC Core §3.1.2.1).
+			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool { return x == "login" }), " ")
+			if val == "" {
+				continue
+			}
+		}
+		v.Set(name, val)
 	}
 	return v.Encode()
 }
@@ -292,7 +317,7 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details",
+	"authorization_details", "prompt",
 }
 
 // ---- POST /oauth/token ----

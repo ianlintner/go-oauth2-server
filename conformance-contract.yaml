@@ -16,4 +16,4 @@
 # Bump this only in the card that intentionally moves to a newer contract
 # revision; moving the pin is a reviewed change, not a drive-by edit.
 repository: https://github.com/ianlintner/oauth2-conformance
-commit: b7620924068f32c8800cb23c8d47b6c1b2b6c583
+commit: 22561c277a833b97d0e459e6e7c6ab13ce8ce0c0

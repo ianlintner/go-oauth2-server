@@ -95,8 +95,9 @@ func TestUserInfoRefusesClientCredentialsSubject(t *testing.T) {
 	}
 	at := jsonBody(t, rec)["access_token"].(string)
 	rec = e.get("/oauth/userinfo", bearerAuth(at))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Header().Get("WWW-Authenticate"), `error="insufficient_scope"`) {
-		t.Fatalf("status = %d %q %q, want 403 insufficient_scope", rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body.String())
+	// A machine token is not a user credential at all: invalid_token (401).
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), `error="invalid_token"`) {
+		t.Fatalf("status = %d %q %q, want 401 invalid_token", rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body.String())
 	}
 }
 

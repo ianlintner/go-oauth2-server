@@ -36,6 +36,16 @@ The shared contract repo `ianlintner/oauth2-conformance` is pinned by commit in 
 
 The runner distinguishes stable passing scenarios from deferred draft scenarios; a passing run is not an `operations` claim or complete standards compliance.
 
+### RFC 8705 mTLS opt-in
+
+The `sender-constrained.mtls.*` scenarios need a second (TLS) listener that presents a client certificate and trusts the contract's client CA. The Go SUT supports this natively; it is opt-in so the default conformance run is unchanged:
+
+```sh
+CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract
+```
+
+(The `CONFORMANCE_PROFILE` filter is optional and only narrows the run to one profile; without it all five profiles run in the usual order.) The runner script generates the pinned contract's deterministic synthetic certificates (`examples/mtls/generate.py`) into a scratch directory, starts the Go listener on a second kernel-assigned port, and passes `--sut-config` to the contract runner. Only the public CA from the pinned seed is used as the client trust anchor; private keys are generated mode `0600`, never printed, and removed with the scratch directory on exit. Set `OAUTH2_CONFORMANCE_MTLS_FIXTURE_DIR=/path/to/fixtures` to reuse an already generated set (the run fails closed if any certificate or key path is missing), `OAUTH2_CONFORMANCE_MTLS_PORT=PORT` to pin the TLS port, or `CONFORMANCE_PORT=PORT` for the plain HTTP listener. The opt-in requires `SUT=go`; the Rust reference has no mTLS listener. No cross-SUT RFC 8705 claim is made.
+
 ## Running
 
 ```sh
@@ -66,6 +76,7 @@ go test -race ./...
 go vet ./...
 scripts/sut-smoke.sh             # black-box: startup, readiness, fail-closed config
 scripts/conformance-run.sh .contract  # core profile + supplementary scenarios (SUT=go|rust)
+CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract  # RFC 8705 mTLS fixtures (SUT=go)
 ```
 
 CI additionally runs staticcheck and govulncheck (both version-pinned) inside the single `verify` check, which also runs the contract self-test and the SUT smoke test.

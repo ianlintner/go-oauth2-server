@@ -106,6 +106,21 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A machine token (no user delegation, subject == its own client, no
+	// openid) is not a credential for a user at all: invalid_token (RFC 6750
+	// §3.1), not a scope shortfall. A token that does carry openid keeps the
+	// insufficient_scope refusal below.
+	if !verified.UserDelegated && verified.Subject == verified.ClientID &&
+		!slices.Contains(strings.Fields(verified.Scope), "openid") {
+		if dpopScheme {
+			dpopChallenge(w, "invalid_token")
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		}
+		writeBearerError(w, http.StatusUnauthorized, "invalid_token")
+		return
+	}
+
 	// Scope (OIDC Core §5.3.1, RFC 6750 §3.1): UserInfo serves only tokens
 	// issued with the openid scope. The scope is read from the verified
 	// claims. The client credentials grant refuses openid, so a token that
@@ -137,6 +152,24 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 
 	body := map[string]any{
 		"sub": verified.Subject,
+	}
+	// Scope-gated claims (OIDC Core §5.4), from stored user data only.
+	scopes := strings.Fields(verified.Scope)
+	wantEmail, wantProfile := slices.Contains(scopes, "email"), slices.Contains(scopes, "profile")
+	if wantEmail || wantProfile {
+		u, ok, err := h.svc.UserByID(r.Context(), verified.Subject)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		if ok {
+			if wantEmail && u.Email != "" {
+				body["email"] = u.Email
+			}
+			if wantProfile && u.Username != "" {
+				body["preferred_username"] = u.Username
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, body)
 }
