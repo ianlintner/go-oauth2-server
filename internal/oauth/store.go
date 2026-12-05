@@ -76,6 +76,20 @@ type Client struct {
 	// tls_client_certificate_bound_access_tokens metadata: access tokens
 	// issued to this client carry cnf.x5t#S256 of its client certificate.
 	TLSClientCertificateBoundAccessTokens bool
+	// PostLogoutRedirectURIs is the OIDC RP-Initiated Logout §2
+	// post_logout_redirect_uris metadata: exact URIs an RP may ask to be
+	// redirected to after logout.
+	PostLogoutRedirectURIs []string
+	// FrontchannelLogoutURI and FrontchannelLogoutSessionRequired are the
+	// OIDC Front-Channel Logout §2 registration metadata. The latter asks the
+	// OP to include the public sid in the iframe URL.
+	FrontchannelLogoutURI             string
+	FrontchannelLogoutSessionRequired bool
+	// BackchannelLogoutURI and BackchannelLogoutSessionRequired are the OIDC
+	// Back-Channel Logout §2 registration metadata. The latter asks the OP to
+	// include the public sid in the logout token.
+	BackchannelLogoutURI             string
+	BackchannelLogoutSessionRequired bool
 }
 
 // AllowsActor reports whether clientID is registered as an allowed actor.
@@ -121,7 +135,10 @@ type AuthorizationCode struct {
 	// AuthorizationDetails is the validated RFC 9396 authorization_details
 	// JSON array the code was authorized for; "" when none was requested.
 	AuthorizationDetails string
-	ExpiresAt            time.Time
+	// SessionID binds the code to the login session that authorized it (the
+	// stored record id, not the cookie secret or the public sid).
+	SessionID string
+	ExpiresAt time.Time
 }
 
 // RefreshToken is one member of a rotation family. Only the token hash is
@@ -310,9 +327,14 @@ type JWTReplayRepository interface {
 
 // Session is a server-side record of one resource-owner login. ID is an opaque
 // identifier (the session package stores a hash of the value in the cookie).
+// PublicID is a separate, random public sid for OIDC logout; it is never the
+// cookie secret and is not derived from it. ClientIDs records which clients
+// received tokens under this session.
 type Session struct {
 	ID        string
+	PublicID  string
 	Username  string
+	ClientIDs []string
 	ExpiresAt time.Time
 }
 
@@ -321,6 +343,13 @@ type Session struct {
 type SessionRepository interface {
 	// Create returns ErrConflict if the ID exists.
 	Create(ctx context.Context, s Session) error
+	// Get returns the session record by its internal id, or ErrNotFound. The
+	// record includes the public sid and the clients that have received tokens.
+	Get(ctx context.Context, id string) (Session, error)
+	// RecordClient adds clientID to the session's set of clients that received
+	// tokens; repeated calls are idempotent. An unknown session returns
+	// ErrNotFound.
+	RecordClient(ctx context.Context, id, clientID string, at time.Time) error
 	// Active reports whether a session with this ID exists for username, has
 	// not expired at now and has not been revoked.
 	Active(ctx context.Context, id, username string, now time.Time) (bool, error)

@@ -53,6 +53,14 @@ type Info struct {
 	// Credential is the credential fingerprint recorded at login. Compare it
 	// with CredentialCurrent against the user's present password hash.
 	Credential string
+	// PublicID is the public OIDC sid. It is a separate random value, never
+	// the cookie secret or a hash of it.
+	PublicID string
+	// RecordID is the stored session id (a hash of the cookie), used only
+	// server-side to bind issued tokens to this login.
+	RecordID string
+	// ClientIDs are the clients that have received tokens under this session.
+	ClientIDs []string
 }
 
 // New returns a Manager. The key must be at least 32 bytes. The store holds
@@ -124,8 +132,15 @@ func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, pa
 		return err
 	}
 	sid := b64.EncodeToString(raw)
+	// The public sid is a separate 256-bit random value: it is not carried in
+	// the cookie, and it cannot be derived from the cookie secret.
+	pub := make([]byte, 32)
+	if _, err := rand.Read(pub); err != nil {
+		return err
+	}
+	publicID := b64.EncodeToString(pub)
 	exp := m.clock.Now().Add(TTL)
-	if err := m.store.Create(ctx, oauth.Session{ID: recordID(sid), Username: username, ExpiresAt: exp}); err != nil {
+	if err := m.store.Create(ctx, oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp}); err != nil {
 		return err
 	}
 	// username is last because it may itself contain the separator.
@@ -199,7 +214,21 @@ func (m *Manager) Lookup(r *http.Request) (Info, bool) {
 	if err != nil || !live {
 		return Info{}, false
 	}
-	return Info{Username: p.username, Credential: p.credential}, true
+	rec, err := m.store.Get(r.Context(), recordID(p.sid))
+	if err != nil {
+		return Info{}, false
+	}
+	return Info{Username: p.username, Credential: p.credential, PublicID: rec.PublicID, RecordID: rec.ID, ClientIDs: rec.ClientIDs}, true
+}
+
+// RecordClient notes that clientID received tokens in the request's live
+// session. It is idempotent; a request without a live session is rejected.
+func (m *Manager) RecordClient(ctx context.Context, r *http.Request, clientID string) error {
+	p, ok := m.parse(r)
+	if !ok || !m.clock.Now().Before(p.exp) {
+		return errors.New("session: no live session")
+	}
+	return m.store.RecordClient(ctx, recordID(p.sid), clientID, m.clock.Now())
 }
 
 // Username returns the logged-in user of the request, or false when there is
