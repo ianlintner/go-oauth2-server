@@ -2,9 +2,9 @@
 -- Front-Channel and Back-Channel Logout).
 ALTER TABLE clients ADD COLUMN post_logout_redirect_uris text NOT NULL DEFAULT '[]';
 ALTER TABLE clients ADD COLUMN frontchannel_logout_uri text NOT NULL DEFAULT '';
-ALTER TABLE clients ADD COLUMN frontchannel_logout_session_required boolean NOT NULL DEFAULT FALSE;
+ALTER TABLE clients ADD COLUMN frontchannel_logout_session_required integer NOT NULL DEFAULT 0 CHECK (frontchannel_logout_session_required IN (0,1));
 ALTER TABLE clients ADD COLUMN backchannel_logout_uri text NOT NULL DEFAULT '';
-ALTER TABLE clients ADD COLUMN backchannel_logout_session_required boolean NOT NULL DEFAULT FALSE;
+ALTER TABLE clients ADD COLUMN backchannel_logout_session_required integer NOT NULL DEFAULT 0 CHECK (backchannel_logout_session_required IN (0,1));
 
 -- Public OIDC sid, random and independent of the cookie secret and record id.
 ALTER TABLE sessions ADD COLUMN public_sid text NOT NULL DEFAULT '';
