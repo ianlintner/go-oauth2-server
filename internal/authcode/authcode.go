@@ -246,6 +246,10 @@ type AuthRequest struct {
 	Audience      string // validated RFC 8707 resource, "" when none was requested
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
+	// SessionID is the stored id of the login session this authorization was
+	// granted under, "" for a non-browser grant. It binds the code to the
+	// session for public sid and RP-notification bookkeeping.
+	SessionID string
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -391,6 +395,7 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		Nonce:                req.Nonce,
 		Audience:             req.Audience,
 		AuthorizationDetails: req.AuthorizationDetails,
+		SessionID:            req.SessionID,
 		ExpiresAt:            s.clock.Now().Add(s.codeTTL),
 	}
 	if err := s.store.AuthCodes().Create(ctx, rec); err != nil {
@@ -551,18 +556,41 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	// Read the public sid before minting anything: a store failure must fail
+	// the redemption, not silently drop logout correlation. ErrNotFound is
+	// tolerated for sessions that predate public sids or were deleted.
+	var publicSID string
+	if rec.SessionID != "" {
+		sessionRec, err := s.store.Sessions().Get(ctx, rec.SessionID)
+		switch {
+		case errors.Is(err, oauth.ErrNotFound):
+			// No public sid to embed; legacy/deleted session.
+		case err != nil:
+			return TokenResponse{}, oauth.ServerError(err)
+		default:
+			publicSID = sessionRec.PublicID
+		}
+	}
 	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, grantAllowed(client, GrantRefreshToken), rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), time.Time{}, true)
 	if err != nil {
 		return TokenResponse{}, err
 	}
 	// OIDC Core 3.1.3.3: an id_token accompanies the response only when the
-	// granted scope includes openid.
+	// granted scope includes openid. A code issued under a browser session
+	// carries its public sid, so the RP can later correlate logout requests.
 	if s.tokens != nil && hasScope(rec.Scope, "openid") {
-		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce})
+		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID})
 		if err != nil {
 			return TokenResponse{}, err
 		}
 		resp.IDToken = idt
+	}
+	// Record recipient-only logout bookkeeping last: a client is listed only
+	// if every token and signature above succeeded.
+	if rec.SessionID != "" {
+		if err := s.store.Sessions().RecordClient(ctx, rec.SessionID, client.ID, now); err != nil && !errors.Is(err, oauth.ErrNotFound) {
+			return TokenResponse{}, oauth.ServerError(err)
+		}
 	}
 	return resp, nil
 }

@@ -753,6 +753,9 @@ type IDTokenParams struct {
 	ClientID string
 	Subject  string
 	Nonce    string // echoed verbatim when non-empty (OIDC Core 3.1.3.6)
+	// SessionID is the public OIDC sid of the login session; included as the
+	// sid claim when non-empty (OIDC Core 2, Front/Back-Channel Logout).
+	SessionID string
 }
 
 // IssueIDToken signs an OIDC Core 2 id_token: iss, sub, aud, iat, exp and,
@@ -774,6 +777,9 @@ func (s *Service) IssueIDToken(ctx context.Context, p IDTokenParams) (string, er
 	}
 	if p.Nonce != "" {
 		claims["nonce"] = p.Nonce
+	}
+	if p.SessionID != "" {
+		claims["sid"] = p.SessionID
 	}
 	idt, err := s.idSigner.Sign(ctx, claims)
 	if err != nil {

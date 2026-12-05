@@ -32,19 +32,31 @@ type RegistrationRequest struct {
 	Scope                   string          `json:"scope"`
 	JWKS                    json.RawMessage `json:"jwks"`
 	JWKSURI                 string          `json:"jwks_uri"`
+	// OIDC logout registration metadata (OIDC RP-Initiated / Front-Channel /
+	// Back-Channel Logout).
+	PostLogoutRedirectURIs            []string `json:"post_logout_redirect_uris"`
+	FrontchannelLogoutURI             string   `json:"frontchannel_logout_uri"`
+	FrontchannelLogoutSessionRequired bool     `json:"frontchannel_logout_session_required"`
+	BackchannelLogoutURI              string   `json:"backchannel_logout_uri"`
+	BackchannelLogoutSessionRequired  bool     `json:"backchannel_logout_session_required"`
 }
 
 // RegistrationResponse is the RFC 7591 §3.2.1 response.
 type RegistrationResponse struct {
-	ClientID                string   `json:"client_id"`
-	ClientSecret            string   `json:"client_secret,omitempty"`
-	ClientSecretExpiresAt   int64    `json:"client_secret_expires_at"`
-	RedirectURIs            []string `json:"redirect_uris"`
-	ClientName              string   `json:"client_name,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	GrantTypes              []string `json:"grant_types"`
-	ResponseTypes           []string `json:"response_types"`
-	Scope                   string   `json:"scope,omitempty"`
+	ClientID                          string   `json:"client_id"`
+	ClientSecret                      string   `json:"client_secret,omitempty"`
+	ClientSecretExpiresAt             int64    `json:"client_secret_expires_at"`
+	RedirectURIs                      []string `json:"redirect_uris"`
+	ClientName                        string   `json:"client_name,omitempty"`
+	TokenEndpointAuthMethod           string   `json:"token_endpoint_auth_method"`
+	GrantTypes                        []string `json:"grant_types"`
+	ResponseTypes                     []string `json:"response_types"`
+	Scope                             string   `json:"scope,omitempty"`
+	PostLogoutRedirectURIs            []string `json:"post_logout_redirect_uris,omitempty"`
+	FrontchannelLogoutURI             string   `json:"frontchannel_logout_uri,omitempty"`
+	FrontchannelLogoutSessionRequired bool     `json:"frontchannel_logout_session_required,omitempty"`
+	BackchannelLogoutURI              string   `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutSessionRequired  bool     `json:"backchannel_logout_session_required,omitempty"`
 }
 
 const (
@@ -75,6 +87,13 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 		if err := s.validateRegisteredRedirect(u); err != nil {
 			return RegistrationResponse{}, err
 		}
+	}
+	if err := oauth.ValidateLogoutMetadata(oauth.Client{
+		PostLogoutRedirectURIs: req.PostLogoutRedirectURIs,
+		FrontchannelLogoutURI:  req.FrontchannelLogoutURI, FrontchannelLogoutSessionRequired: req.FrontchannelLogoutSessionRequired,
+		BackchannelLogoutURI: req.BackchannelLogoutURI, BackchannelLogoutSessionRequired: req.BackchannelLogoutSessionRequired,
+	}); err != nil {
+		return RegistrationResponse{}, err
 	}
 	if len(req.ClientName) > maxClientNameLen {
 		return RegistrationResponse{}, oauth.InvalidClientMetadata("client_name is too long")
@@ -129,15 +148,20 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 		return RegistrationResponse{}, oauth.ServerError(err)
 	}
 	rec := oauth.Client{
-		ID:           "dyn-" + hex.EncodeToString(idRaw),
-		Name:         req.ClientName,
-		AuthMethod:   method,
-		Public:       method == "none",
-		RedirectURIs: req.RedirectURIs,
-		Scopes:       scopes,
-		GrantTypes:   grants,
-		JWKS:         string(req.JWKS),
-		JWKSURI:      req.JWKSURI,
+		ID:                                "dyn-" + hex.EncodeToString(idRaw),
+		Name:                              req.ClientName,
+		AuthMethod:                        method,
+		Public:                            method == "none",
+		RedirectURIs:                      req.RedirectURIs,
+		Scopes:                            scopes,
+		GrantTypes:                        grants,
+		JWKS:                              string(req.JWKS),
+		JWKSURI:                           req.JWKSURI,
+		PostLogoutRedirectURIs:            req.PostLogoutRedirectURIs,
+		FrontchannelLogoutURI:             req.FrontchannelLogoutURI,
+		FrontchannelLogoutSessionRequired: req.FrontchannelLogoutSessionRequired,
+		BackchannelLogoutURI:              req.BackchannelLogoutURI,
+		BackchannelLogoutSessionRequired:  req.BackchannelLogoutSessionRequired,
 	}
 	if err := jwtassert.ValidateClientRegistration(rec); err != nil {
 		return RegistrationResponse{}, err
@@ -145,7 +169,12 @@ func (s *Service) Register(ctx context.Context, req RegistrationRequest, allowed
 	resp := RegistrationResponse{
 		ClientID: rec.ID, RedirectURIs: rec.RedirectURIs, ClientName: rec.Name,
 		TokenEndpointAuthMethod: method, GrantTypes: grants, ResponseTypes: []string{"code"},
-		Scope: strings.Join(scopes, " "),
+		Scope:                             strings.Join(scopes, " "),
+		PostLogoutRedirectURIs:            rec.PostLogoutRedirectURIs,
+		FrontchannelLogoutURI:             rec.FrontchannelLogoutURI,
+		FrontchannelLogoutSessionRequired: rec.FrontchannelLogoutSessionRequired,
+		BackchannelLogoutURI:              rec.BackchannelLogoutURI,
+		BackchannelLogoutSessionRequired:  rec.BackchannelLogoutSessionRequired,
 	}
 	if !rec.Public && method != oauth.MethodPrivateKeyJWT {
 		secRaw, err := s.rnd.Bytes(tokenBytes)

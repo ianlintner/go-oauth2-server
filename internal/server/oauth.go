@@ -147,7 +147,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
+	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -223,12 +223,22 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
+	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.State, err)
 		return
 	}
 	h.redirect(w, req.RedirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
+}
+
+// withSessionID binds an authorization request to the browser login that
+// authorized it. Only the server-side record id is carried on the code: the
+// cookie secret and public sid are never placed in a redirect or token request.
+func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) authcode.AuthRequest {
+	if info, ok := h.sessions.Lookup(r); ok {
+		req.SessionID = info.RecordID
+	}
+	return req
 }
 
 // currentUser resolves the session cookie to a user. A missing, forged,

@@ -67,6 +67,12 @@ type Client struct {
 	// RFC 8705 registration metadata (contract section 7.6).
 	TLSClientAuthSubjectDN                string `yaml:"tls_client_auth_subject_dn"`
 	TLSClientCertificateBoundAccessTokens bool   `yaml:"tls_client_certificate_bound_access_tokens"`
+	// OIDC logout registration metadata (contract's examples/seed-logout.yaml).
+	PostLogoutRedirectURIs            []string `yaml:"post_logout_redirect_uris"`
+	FrontchannelLogoutURI             string   `yaml:"frontchannel_logout_uri"`
+	FrontchannelLogoutSessionRequired bool     `yaml:"frontchannel_logout_session_required"`
+	BackchannelLogoutURI              string   `yaml:"backchannel_logout_uri"`
+	BackchannelLogoutSessionRequired  bool     `yaml:"backchannel_logout_session_required"`
 }
 
 // User is a seeded resource owner.
@@ -233,6 +239,13 @@ func (c Client) validate() error {
 	if c.TokenEndpointAuthMethod != oauth.MethodTLSClientAuth && (c.TLSClientAuthSubjectDN != "" || c.TLSClientCertificateBoundAccessTokens) {
 		return errors.New("tls_client_auth_subject_dn and tls_client_certificate_bound_access_tokens require token_endpoint_auth_method tls_client_auth")
 	}
+	if err := oauth.ValidateLogoutMetadata(oauth.Client{
+		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
+		FrontchannelLogoutURI:  c.FrontchannelLogoutURI, FrontchannelLogoutSessionRequired: c.FrontchannelLogoutSessionRequired,
+		BackchannelLogoutURI: c.BackchannelLogoutURI, BackchannelLogoutSessionRequired: c.BackchannelLogoutSessionRequired,
+	}); err != nil {
+		return fmt.Errorf("logout metadata: %w", err)
+	}
 
 	if c.Public {
 		if c.ClientSecret != "" {
@@ -346,6 +359,11 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 			rec.JWKSURI = c.JWKSURI
 			rec.TLSClientAuthSubjectDN = c.TLSClientAuthSubjectDN
 			rec.TLSClientCertificateBoundAccessTokens = c.TLSClientCertificateBoundAccessTokens
+			rec.PostLogoutRedirectURIs = c.PostLogoutRedirectURIs
+			rec.FrontchannelLogoutURI = c.FrontchannelLogoutURI
+			rec.FrontchannelLogoutSessionRequired = c.FrontchannelLogoutSessionRequired
+			rec.BackchannelLogoutURI = c.BackchannelLogoutURI
+			rec.BackchannelLogoutSessionRequired = c.BackchannelLogoutSessionRequired
 			if c.ClientSecret != "" {
 				h, err := secret.Hash(rnd, c.ClientSecret)
 				if err != nil {
