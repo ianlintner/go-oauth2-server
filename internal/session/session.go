@@ -228,7 +228,16 @@ func (m *Manager) RecordClient(ctx context.Context, r *http.Request, clientID st
 	if !ok || !m.clock.Now().Before(p.exp) {
 		return errors.New("session: no live session")
 	}
-	return m.store.RecordClient(ctx, recordID(p.sid), clientID, m.clock.Now())
+	now := m.clock.Now()
+	id := recordID(p.sid)
+	live, err := m.store.Active(ctx, id, p.username, now)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return errors.New("session: no live session")
+	}
+	return m.store.RecordClient(ctx, id, clientID, now)
 }
 
 // Username returns the logged-in user of the request, or false when there is

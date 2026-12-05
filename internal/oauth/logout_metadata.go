@@ -32,7 +32,7 @@ func ValidateLogoutURI(raw, field string) error {
 		return InvalidClientMetadata(field + " must not contain a fragment or whitespace")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		if field == "post_logout_redirect_uris" {
 			return InvalidRedirectURI(field + " must be an absolute http(s) URI without userinfo")
 		}

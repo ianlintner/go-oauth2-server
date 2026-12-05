@@ -556,9 +556,14 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
-	if rec.SessionID != "" {
-		if err := s.store.Sessions().RecordClient(ctx, rec.SessionID, client.ID, now); err != nil && !errors.Is(err, oauth.ErrNotFound) {
+	var publicSID string
+	if s.tokens != nil && hasScope(rec.Scope, "openid") && rec.SessionID != "" {
+		sessionRec, err := s.store.Sessions().Get(ctx, rec.SessionID)
+		if err != nil && !errors.Is(err, oauth.ErrNotFound) {
 			return TokenResponse{}, oauth.ServerError(err)
+		}
+		if err == nil {
+			publicSID = sessionRec.PublicID
 		}
 	}
 	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, grantAllowed(client, GrantRefreshToken), rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), time.Time{}, true)
@@ -569,17 +574,16 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	// granted scope includes openid. A code issued under a browser session
 	// carries its public sid, so the RP can later correlate logout requests.
 	if s.tokens != nil && hasScope(rec.Scope, "openid") {
-		var publicSID string
-		if rec.SessionID != "" {
-			if sessionRec, err := s.store.Sessions().Get(ctx, rec.SessionID); err == nil {
-				publicSID = sessionRec.PublicID
-			}
-		}
 		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID})
 		if err != nil {
 			return TokenResponse{}, err
 		}
 		resp.IDToken = idt
+	}
+	if rec.SessionID != "" {
+		if err := s.store.Sessions().RecordClient(ctx, rec.SessionID, client.ID, now); err != nil && !errors.Is(err, oauth.ErrNotFound) {
+			return TokenResponse{}, oauth.ServerError(err)
+		}
 	}
 	return resp, nil
 }

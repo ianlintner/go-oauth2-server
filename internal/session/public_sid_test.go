@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -83,5 +84,19 @@ func TestIssueRecordsClientIDs(t *testing.T) {
 	}
 	if info.PublicID != updated.PublicID {
 		t.Fatal("public sid changed when a client was recorded")
+	}
+}
+
+func TestRecordClientRejectsRevokedSession(t *testing.T) {
+	clk := &fixedClock{t: currentClock}
+	m := newManager(t, clk, true)
+	c := issue(t, m, "alice")
+	req := request(c)
+
+	if err := m.End(httptest.NewRecorder(), req); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	if err := m.RecordClient(context.Background(), req, "client-a"); err == nil {
+		t.Fatal("RecordClient accepted a revoked session")
 	}
 }

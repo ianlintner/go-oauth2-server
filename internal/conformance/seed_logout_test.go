@@ -79,7 +79,7 @@ func TestApplyLogoutMetadataToStore(t *testing.T) {
 }
 
 func TestLoadSeedRejectsInvalidLogoutMetadata(t *testing.T) {
-	const base = "issuer: http://localhost:8080\nclients:\n  - client_id: c\n    client_secret: s\n    token_endpoint_auth_method: client_secret_basic\n    redirect_uris: [https://c.example/cb]\nusers:\n  - {username: u, password: p}\n"
+	const base = "issuer: http://localhost:8080\nusers:\n  - {username: u, password: p}\nclients:\n  - client_id: c\n    client_secret: s\n    token_endpoint_auth_method: client_secret_basic\n    redirect_uris: [https://c.example/cb]\n"
 	cases := map[string]string{
 		"fragment post logout":         "    post_logout_redirect_uris: ['https://c.example/out#frag']\n",
 		"relative front":               "    frontchannel_logout_uri: '/fc'\n",

@@ -32,6 +32,7 @@ func TestValidateLogoutMetadata(t *testing.T) {
 		"fragment front":       {FrontchannelLogoutURI: "https://c.example/fc#x"},
 		"scheme front":         {FrontchannelLogoutURI: "ftp://c.example/fc"},
 		"empty host front":     {FrontchannelLogoutURI: "https:///fc"},
+		"empty hostname front": {FrontchannelLogoutURI: "https://:443/fc"},
 		"too long front":       {FrontchannelLogoutURI: "https://c.example/" + long},
 		"fragment back":        {BackchannelLogoutURI: "https://c.example/bc#x"},
 		"scheme back":          {BackchannelLogoutURI: "custom://c.example/bc"},
