@@ -62,6 +62,23 @@ func TestPublicSIDIsStableUniqueAndIndependentOfCookie(t *testing.T) {
 	}
 }
 
+// A copied cookie stays signed after End or RevokeAllForUser, but the session
+// is no longer live: RecordClient must refuse to attach an RP to a dead login.
+func TestRecordClientRejectsRevokedSessionCookieCopy(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	c := issue(t, m, "alice")
+	if err := m.RecordClient(context.Background(), request(c), "client-a"); err != nil {
+		t.Fatalf("RecordClient on live session: %v", err)
+	}
+	if err := m.End(httptest.NewRecorder(), request(c)); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	if err := m.RecordClient(context.Background(), request(c), "client-b"); err == nil {
+		t.Fatal("RecordClient accepted a revoked session's cookie")
+	}
+}
+
 var currentClock = time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
 
 func TestIssueRecordsClientIDs(t *testing.T) {

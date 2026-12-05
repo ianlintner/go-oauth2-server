@@ -223,6 +223,8 @@ func (m *Manager) Lookup(r *http.Request) (Info, bool) {
 
 // RecordClient notes that clientID received tokens in the request's live
 // session. It is idempotent; a request without a live session is rejected.
+// The store check matters because a copied signed cookie outlives End and
+// RevokeAllForUser: revocation keeps the row, so existence alone is not liveness.
 func (m *Manager) RecordClient(ctx context.Context, r *http.Request, clientID string) error {
 	p, ok := m.parse(r)
 	if !ok || !m.clock.Now().Before(p.exp) {

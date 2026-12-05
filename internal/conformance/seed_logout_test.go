@@ -2,6 +2,7 @@ package conformance_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ianlintner/go-oauth2-server/internal/conformance"
@@ -87,10 +88,17 @@ func TestLoadSeedRejectsInvalidLogoutMetadata(t *testing.T) {
 		"session required without uri": "    backchannel_logout_session_required: true\n",
 		"too many post logout":         "    post_logout_redirect_uris: ['https://c.example/1','https://c.example/2','https://c.example/3','https://c.example/4','https://c.example/5','https://c.example/6','https://c.example/7','https://c.example/8','https://c.example/9','https://c.example/10','https://c.example/11']\n",
 	}
+	// Positive control: the same base with valid logout metadata must load,
+	// otherwise these cases only prove that the YAML itself is malformed.
+	if _, err := conformance.LoadSeed(writeSeed(t, base+"    post_logout_redirect_uris: ['https://c.example/out']\n")); err != nil {
+		t.Fatalf("valid logout metadata rejected: %v", err)
+	}
 	for name, extra := range cases {
 		t.Run(name, func(t *testing.T) {
 			if _, err := conformance.LoadSeed(writeSeed(t, base+extra)); err == nil {
 				t.Fatal("invalid logout metadata accepted")
+			} else if !strings.Contains(err.Error(), "logout metadata") {
+				t.Fatalf("error did not come from logout validation: %v", err)
 			}
 		})
 	}

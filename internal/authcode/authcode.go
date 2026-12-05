@@ -556,13 +556,18 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	if err != nil {
 		return TokenResponse{}, err
 	}
+	// Read the public sid before minting anything: a store failure must fail
+	// the redemption, not silently drop logout correlation. ErrNotFound is
+	// tolerated for sessions that predate public sids or were deleted.
 	var publicSID string
-	if s.tokens != nil && hasScope(rec.Scope, "openid") && rec.SessionID != "" {
+	if rec.SessionID != "" {
 		sessionRec, err := s.store.Sessions().Get(ctx, rec.SessionID)
-		if err != nil && !errors.Is(err, oauth.ErrNotFound) {
+		switch {
+		case errors.Is(err, oauth.ErrNotFound):
+			// No public sid to embed; legacy/deleted session.
+		case err != nil:
 			return TokenResponse{}, oauth.ServerError(err)
-		}
-		if err == nil {
+		default:
 			publicSID = sessionRec.PublicID
 		}
 	}
@@ -580,6 +585,8 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 		}
 		resp.IDToken = idt
 	}
+	// Record recipient-only logout bookkeeping last: a client is listed only
+	// if every token and signature above succeeded.
 	if rec.SessionID != "" {
 		if err := s.store.Sessions().RecordClient(ctx, rec.SessionID, client.ID, now); err != nil && !errors.Is(err, oauth.ErrNotFound) {
 			return TokenResponse{}, oauth.ServerError(err)
