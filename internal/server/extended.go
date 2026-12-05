@@ -341,5 +341,8 @@ func (h *oauthHandlers) register(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	// The HTTP layer owns the issuer: a service constructed without one still
+	// advertises the URL clients actually reached.
+	resp.RegistrationClientURI = strings.TrimRight(h.issuer, "/") + "/connect/register/" + resp.ClientID
 	writeJSON(w, http.StatusCreated, resp)
 }
