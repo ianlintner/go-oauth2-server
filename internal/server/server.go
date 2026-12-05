@@ -15,6 +15,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/health"
+	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/session"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -36,6 +37,15 @@ type Deps struct {
 	Service  *authcode.Service
 	Sessions *session.Manager
 	Issuer   string
+
+	// Clients is the client registry used by RP-initiated logout to resolve
+	// id_token_hint audiences and post_logout_redirect_uris. When nil (no
+	// Service/Sessions) the logout endpoint is not mounted.
+	Clients oauth.ClientRepository
+
+	// LogoutNotifier is the front/back-channel notification seam. Nil uses a
+	// no-op so no notification is sent before ticket 3.
+	LogoutNotifier LogoutNotifier
 
 	// Tokens enables the token-lifecycle endpoints (introspection,
 	// revocation, JWKS) and discovery extension. When Service/Sessions are
@@ -121,6 +131,12 @@ func New(d Deps) http.Handler {
 			mux.HandleFunc("GET /auth/consent", h.consentForm)
 			mux.HandleFunc("POST /auth/consent", h.consentSubmit)
 			mux.HandleFunc("POST /auth/logout", h.logout)
+			// RP-Initiated Logout is mounted with the resource-owner login:
+			// it ends that login session, so it does not exist where no
+			// login surface exists.
+			if h.logoutEnabled {
+				mux.HandleFunc("/oauth/logout", h.oidcLogout)
+			}
 		}
 	}
 	handler := hardenHeaders(mux)
