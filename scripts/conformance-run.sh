@@ -25,6 +25,19 @@
 #   OAUTH2_CONFORMANCE_MTLS_PORT=PORT
 #     - optional fixed TLS listener port (must differ from CONFORMANCE_PORT).
 #
+#   OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 scripts/conformance-run.sh .contract
+#     - opt in to the OIDC logout / RFC 7592 acceptance run. The pinned
+#       contract's examples/seed-logout.yaml is merged into the base seed (the
+#       Go seed loader accepts one document), --sut-config points the runner's
+#       loopback logout receiver at http://127.0.0.1:8099, and dynamic
+#       registration is enabled for the registration draft scenarios. Default
+#       runs see none of these flags.
+#   OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR=/path/to/existing/dir
+#     - optional: in logout opt-in mode, write per-profile runner JSON reports
+#       here. The reports include structured diffs for every scenario.
+#   OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 and OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1
+#     - refused together: both opt-ins want the runner's single --sut-config.
+#
 # The SUT is started in conformance mode (seed + test login) on a
 # kernel-assigned port with in-memory storage. The runner is the contract's
 # published one. Scenarios are the contract's own plus conformance/scenarios/
@@ -67,8 +80,32 @@ case "${OAUTH2_CONFORMANCE_MTLS_FIXTURES:-0}" in
 esac
 sut_config_flag=()
 mtls_env=()
+registration_env=()
 mtls_fixture_dir=""
 mtls_port=""
+logout=0
+case "${OAUTH2_CONFORMANCE_LOGOUT_FIXTURES:-0}" in
+  0|"") logout=0 ;;
+  1) logout=1 ;;
+  *) echo "OAUTH2_CONFORMANCE_LOGOUT_FIXTURES must be 1 to opt in (or 0/unset)" >&2; exit 1 ;;
+esac
+if [ "$logout" -eq 1 ] && [ "$mtls" -eq 1 ]; then
+  echo "logout and mTLS opt-ins cannot share the runner's --sut-config" >&2
+  exit 1
+fi
+logout_report_dir=""
+if [ "$logout" -eq 1 ]; then
+  [ "$sut" = go ] || { echo "OAUTH2_CONFORMANCE_LOGOUT_FIXTURES needs SUT=go (logout seed metadata)" >&2; exit 1; }
+  logout_seed="$contract_dir/examples/seed-logout.yaml"
+  [ -f "$logout_seed" ] || { echo "pinned contract lacks examples/seed-logout.yaml; cannot run logout fixtures" >&2; exit 1; }
+  merger="$repo_root/scripts/conformance-seed-merge.py"
+  [ -f "$merger" ] || { echo "missing $merger" >&2; exit 1; }
+  logout_report_dir="${OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR:-}"
+  if [ -n "$logout_report_dir" ]; then
+    [ -d "$logout_report_dir" ] || { echo "OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR is not a directory: $logout_report_dir" >&2; exit 1; }
+    logout_report_dir="$(cd "$logout_report_dir" && pwd)"
+  fi
+fi
 if [ "$mtls" -eq 1 ]; then
   [ "$sut" = go ] || { echo "OAUTH2_CONFORMANCE_MTLS_FIXTURES needs SUT=go (native mTLS listener)" >&2; exit 1; }
   generator="$contract_dir/examples/mtls/generate.py"
@@ -132,8 +169,25 @@ fi
 # contract's synthetic JWKS carries public key material only and is validated
 # by the same registration rules as a dynamically registered client.
 cp "$contract_dir/examples/seed.yaml" "$work/seed.yaml"
+if [ "$logout" -eq 1 ]; then
+  python3 "$merger" --base "$contract_dir/examples/seed.yaml" \
+    --extra "$logout_seed" --out "$work/seed.yaml"
+  [ -s "$work/seed.yaml" ] || { echo "seed merge produced an empty seed" >&2; exit 1; }
+  printf 'logoutReceiver:\n  origin: http://127.0.0.1:8099\n  path: /backchannel-logout\n' \
+    >"$work/logout-sut-config.yaml"
+  sut_config_flag=(--sut-config "$work/logout-sut-config.yaml")
+  # Conformance mode already implies open registration; set it explicitly so
+  # the RFC 7592 scenarios run with the same flag a non-conformance SUT needs.
+  registration_env=(OAUTH2_DYNAMIC_REGISTRATION=1)
+fi
 issuer="$(sed -n 's/^issuer:[[:space:]]*//p' "$work/seed.yaml")"
 [ -n "$issuer" ] || { echo "seed.yaml has no issuer" >&2; exit 1; }
+if [ "$logout" -eq 1 ]; then
+  if ! python3 "$merger" --check-receiver-port 8099; then
+    echo "logout receiver port 127.0.0.1:8099 is already in use" >&2
+    exit 1
+  fi
+fi
 
 case "$sut" in
   go)
@@ -150,6 +204,7 @@ case "$sut" in
     OAUTH2_CONFORMANCE_MODE=1 \
     OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" \
       "${mtls_env[@]}" \
+      "${registration_env[@]}" \
       "$work/oauth2-server" >"$work/server.log" 2>&1 &
     pid=$!
     ;;
@@ -214,11 +269,16 @@ if [ -n "${CONFORMANCE_PROFILE:-}" ]; then
 fi
 
 for profile in "${profiles[@]}"; do
+  report_flag=()
+  if [ "$logout" -eq 1 ] && [ -n "$logout_report_dir" ]; then
+    report_flag=(--report "$logout_report_dir/${profile}-report.json")
+  fi
   echo "== contract runner: ${profile} profile against the ${sut} server (port ${port}) =="
   pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \
     --base-url "http://127.0.0.1:${port}" \
     --scenarios "$work/scenarios" \
     --profile "$profile" \
     "${sut_config_flag[@]}" \
+    "${report_flag[@]}" \
     --implementation "${sut}-oauth2-server"
 done
