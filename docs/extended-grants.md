@@ -129,14 +129,9 @@ it is RFC-safe. They are proposed here for owner review, not silently shipped.
 - `reference-deviation` (`device.access-denied`): RFC 8628 §3.5 says a denied
   device code is a 400 `access_denied`. This server returns 400 (RFC wins over
   the Rust reference, which returns 403).
-- JAR (RFC 9101) and RAR (RFC 9396) are implemented in
-  `internal/authcode` (`jar.go`, `rar.go`) and advertised in discovery via
-  `request_parameter_supported`, `request_object_signing_alg_values_supported`
-  and `authorization_details_types_supported`; their contract scenarios remain
-  `draft`. Client assertions (RFC 7523 `private_key_jwt` / `client_secret_jwt`)
-  are implemented as well — see [`client-auth-jwt.md`](client-auth-jwt.md) —
-  while their contract scenarios remain `draft`. Token exchange (RFC 8693) **is**
-  implemented — see [`token-exchange.md`](token-exchange.md).
+- JAR, RAR, client assertions (RFC 9101/9396/7523) are
+  not implemented; their scenarios are draft and remain so. Token exchange (RFC
+  8693) **is** implemented — see [`token-exchange.md`](token-exchange.md).
 
 ## Known gaps for a production turn-on (not part of this card)
 
