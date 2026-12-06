@@ -38,6 +38,7 @@ func Run(t *testing.T, f Factory) {
 		fn   func(*testing.T, Factory)
 	}{
 		{"Clients", testClients},
+		{"RFC7592Clients", testRFC7592Clients},
 		{"Users", testUsers},
 		{"JWTBearerState", testJWTBearer},
 		{"AuthCodes", testAuthCodes},
@@ -242,6 +243,7 @@ func assertClient(t *testing.T, got, want oauth.Client) {
 	t.Helper()
 	if got.ID != want.ID || got.Name != want.Name || got.SecretHash != want.SecretHash ||
 		got.ClientSecretJWT != want.ClientSecretJWT ||
+		got.RegistrationTokenHash != want.RegistrationTokenHash ||
 		got.AuthMethod != want.AuthMethod || got.Public != want.Public ||
 		got.RequireSignedRequestObject != want.RequireSignedRequestObject ||
 		got.TLSClientAuthSubjectDN != want.TLSClientAuthSubjectDN ||
