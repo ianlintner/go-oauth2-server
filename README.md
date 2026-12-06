@@ -88,6 +88,15 @@ go vet ./...
 scripts/sut-smoke.sh             # black-box: startup, readiness, fail-closed config
 scripts/conformance-run.sh .contract  # core profile + supplementary scenarios (SUT=go|rust)
 CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract  # RFC 8705 mTLS fixtures (SUT=go)
+OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 scripts/conformance-run.sh .contract  # OIDC logout + RFC 7592 draft evidence (SUT=go)
 ```
+
+The logout opt-in merges the pinned contract's `examples/seed-logout.yaml` into
+the single seed document this SUT loads, enables dynamic registration, and
+points the runner's loopback logout receiver at `127.0.0.1:8099`. All logout and
+registration scenarios in the pinned contract are still `draft`; the run is
+evidence for the contract lane, not a conformance claim. Set
+`OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR` to an existing directory to keep the
+runner's per-profile JSON reports.
 
 CI additionally runs staticcheck and govulncheck (both version-pinned) inside the single `verify` check, which also runs the contract self-test and the SUT smoke test.
