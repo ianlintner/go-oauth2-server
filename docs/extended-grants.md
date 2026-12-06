@@ -106,8 +106,9 @@ it is RFC-safe. They are proposed here for owner review, not silently shipped.
 - `reference-deviation` (`device.access-denied`): RFC 8628 §3.5 says a denied
   device code is a 400 `access_denied`. This server returns 400 (RFC wins over
   the Rust reference, which returns 403).
-- JAR, RAR, token exchange, client assertions (RFC 9101/9396/8693/7523) are
-  not implemented; their scenarios are draft and remain so.
+- JAR, RAR, client assertions (RFC 9101/9396/7523) are
+  not implemented; their scenarios are draft and remain so. Token exchange (RFC
+  8693) **is** implemented — see [`token-exchange.md`](token-exchange.md).
 
 ## Known gaps for a production turn-on (not part of this card)
 

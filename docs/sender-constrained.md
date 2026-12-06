@@ -176,14 +176,15 @@ Decisions (approved by the owner 2026-11-20):
    `tls_client_auth` client (fail-closed).
 
 Conformance status: the pinned contract's runner implements `mtls-request` and
-`x5t-s256` and the seed schema accepts the `mtls` fields, but its reference
-`examples/seed.yaml` has no mTLS section or `client-mtls` client, and all four
-`sender-constrained.mtls.*` fixtures are `draft` and deferred. This change does
-**not** make those fixtures pass and does not add the harness certificates,
-seeded client or fixture promotion (a separate follow-up in the conformance
-repository). Evidence here is the Go tests in `internal/mtls`,
-`internal/token`, `internal/server`, `internal/app`, `internal/config`,
-`internal/conformance` and the storage contract suite.
+`x5t-s256` and the seed schema accepts the `mtls` fields. When this server
+is started with the mTLS listener and `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`, the
+run also generates the contract's deterministic synthetic certificates and
+passes `--sut-config` (see the README's "RFC 8705 mTLS opt-in"); that only
+exercises whatever `sender-constrained.mtls.*` fixtures are `stable` in the
+pinned revision — most remain `draft` and are deferred, so no RFC 8705
+conformance claim is made. Primary evidence here is the Go tests in
+`internal/mtls`, `internal/token`, `internal/server`, `internal/app`,
+`internal/config`, `internal/conformance` and the storage contract suite.
 
 ## Upgrade and rollback (refresh-token binding)
 
@@ -228,8 +229,10 @@ silently removes the binding for that family. So:
 
 ## Conformance status
 
-Pinned contract: `b762092`. Of the 35 `sender-constrained` scenarios, 7
-are `stable` and exercised against this server in `scripts/conformance-run.sh`:
+Pinned contract: `b762092`. Of the 35 `sender-constrained` scenarios, 12
+are now `stable` in the contract (7 were stable when this slice landed). The 7
+DPoP scenarios below are exercised against this server in
+`scripts/conformance-run.sh`:
 `dpop.token-type-dpop`, `jti-required`, `jti-replay`, `htm-binding`,
 `htu-binding`, `typ-header`, `iat-stale` — all pass. The rest are `draft`
 (runner helpers, nonce mode, clock control, mTLS transport missing; the

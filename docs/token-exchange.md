@@ -27,10 +27,9 @@ Advertised in discovery whenever the token service is wired.
   otherwise `invalid_grant`. The actor token must have been issued to the caller.
 - Delegation is recorded in the `act` claim (`{sub, iss, act?}`), surfaced by
   introspection. Chain depth is capped at 4 (`MaxDelegationDepth`).
-- A DPoP-bound subject/actor token needs a proof from the same key; the new
-  token is bound to the proof presented with the exchange request.
+- A DPoP-bound subject/actor token needs a proof from the same key; the new token is bound to the proof presented with the exchange request.
+- `may_act` is **not** supported: delegation is authorized only by the issuing client listing the caller in `Client.AllowedActors` (`allowed_actors` column, seed key `allowed_actors`); an absent or unrecognized `may_act` is ignored.
 - No refresh token is issued. Response carries `issued_token_type`.
 
 ## Not in this slice
-RFC 7523 JWT-bearer and `private_key_jwt` (card t_b5035172); foreign-issuer
-subject tokens (no trusted-issuer registry yet); `may_act`.
+Foreign-issuer subject tokens (no trusted-issuer registry yet); `may_act`-based delegation; RFC 9396 `authorization_details` (refused).
