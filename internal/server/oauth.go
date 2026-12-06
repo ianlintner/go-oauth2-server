@@ -35,6 +35,9 @@ type oauthHandlers struct {
 	loginEnabled        bool
 	registrationScopes  []string
 	registrationEnabled bool
+	logoutEnabled       bool
+	clients             oauth.ClientRepository
+	logoutNotifier      LogoutNotifier
 	log                 *slog.Logger
 }
 
@@ -43,7 +46,12 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, log: lg}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg}
+	if d.LogoutNotifier != nil {
+		h.logoutNotifier = d.LogoutNotifier
+	} else {
+		h.logoutNotifier = noopLogoutNotifier{}
+	}
 	if d.DPoP != nil {
 		h.nonces, h.nonceResources = d.DPoPNonces, d.DPoPNonces != nil && d.DPoPNonceResources
 	}
@@ -405,6 +413,9 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 	doc["id_token_signing_alg_values_supported"] = []string{"RS256"}
 	doc["scopes_supported"] = []string{"openid", "read"}
 	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce"}
+	if h.logoutEnabled {
+		doc["end_session_endpoint"] = strings.TrimRight(h.issuer, "/") + "/oauth/logout"
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 
