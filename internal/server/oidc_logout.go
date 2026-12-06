@@ -1,6 +1,7 @@
 package server
 
 import (
+	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -29,6 +30,9 @@ type noopLogoutNotifier struct{}
 
 func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, LogoutInfo) {}
 
+// logoutTokenPurpose binds the confirmation form to the current session.
+const logoutTokenPurpose = "oidc-logout-confirm"
+
 // oidcLogout implements OpenID Connect RP-Initiated Logout 1.0 §2 on GET and
 // POST /oauth/logout.
 //
@@ -37,12 +41,15 @@ func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, Logou
 // post_logout_redirect_uri produces 400 invalid_request and never redirects.
 // The accepted values are logout_hint and ui_locales, which are intentionally
 // ignored (§4: the OP may use them as a hint to the login system).
+//
+// Sec-Fetch-Site is used only to decide whether an UNAUTHENTICATED-TO-THE-RP
+// logout needs user confirmation. A browser navigated from an RP on another
+// site (cross-site) or a sibling subdomain (same-site) carries a validated
+// id_token_hint or client_id, so it proceeds. A request with no RP identity
+// from an untrusted site gets a confirmation page and a session-bound token,
+// so it cannot end the session by ambient authority (logout CSRF).
 func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		http.Error(w, "cross-site logout is not allowed", http.StatusForbidden)
-		return
-	}
 
 	var raw string
 	switch r.Method {
@@ -119,6 +126,24 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		clientID = supplied
 	}
 
+	// A cross-site/same-site request with no RP identity cannot prove the
+	// user asked to log out. Ask them to confirm with a session-bound token
+	// instead of ending the session on ambient authority (logout CSRF).
+	if clientID == "" {
+		site := r.Header.Get("Sec-Fetch-Site")
+		if site == "cross-site" || site == "same-site" {
+			if r.Method == http.MethodPost {
+				if !h.sessions.VerifyFormToken(r, logoutTokenPurpose, p.Get("csrf_token")) {
+					http.Error(w, "missing or invalid confirmation token", http.StatusForbidden)
+					return
+				}
+			} else {
+				h.renderLogoutConfirmation(w, r)
+				return
+			}
+		}
+	}
+
 	// A post_logout_redirect_uri needs an identified client. The exact string
 	// must appear in that client's post_logout_redirect_uris; redirect_uris is
 	// deliberately NOT a fallback (Decision log: reference deviation).
@@ -151,8 +176,8 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	info, ok := h.sessions.Lookup(r)
-	if ok {
+	info, hasSession := h.sessions.Lookup(r)
+	if hasSession {
 		clientIDs, publicSID = info.ClientIDs, info.PublicID
 	}
 	if err := h.sessions.End(w, r); err != nil {
@@ -168,6 +193,32 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, "<!DOCTYPE html>\n<html><head><title>Logged out</title></head><body><p>logged out</p></body></html>\n")
+}
+
+// logoutConfirmationPage is deliberately plain and script-free, like the
+// login page. html/template escapes the token.
+var logoutConfirmationPage = template.Must(template.New("logout-confirm").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Confirm logout</title></head>
+<body>
+<h1>Confirm logout</h1>
+<p>End your sign-in session?</p>
+<form method="post" action="/oauth/logout">
+<input type="hidden" name="csrf_token" value="{{.Token}}">
+<button type="submit">Confirm logout</button>
+</form>
+</body></html>
+`))
+
+// renderLogoutConfirmation never ends the session: it only presents a form
+// whose session-bound token authorizes the subsequent same-origin POST.
+func (h *oauthHandlers) renderLogoutConfirmation(w http.ResponseWriter, r *http.Request) {
+	token, ok := h.sessions.FormToken(r, logoutTokenPurpose)
+	if !ok {
+		h.fail(w, r, oauth.AccessDenied("sign in to confirm logout").WithStatus(http.StatusUnauthorized))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = logoutConfirmationPage.Execute(w, struct{ Token string }{Token: token})
 }
 
 // claimAudiences accepts both the string and array forms of the JWT aud claim.

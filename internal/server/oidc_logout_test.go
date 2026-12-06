@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -370,6 +371,102 @@ func TestOIDCLogoutPOSTAndCrossSiteRefusal(t *testing.T) {
 	if got := location(t, rr).Path; got == "/auth/login" {
 		t.Fatal("a refused logout ended the session")
 	}
+}
+
+// A relying party on another site (or a sibling subdomain) navigates the
+// browser to the OP's logout endpoint with Sec-Fetch-Site cross-site/same-site.
+// An identified RP must be able to log out on that legitimate navigation.
+func TestOIDCLogoutAcceptsCrossSiteAndSameSiteNavigationWithHint(t *testing.T) {
+	for _, site := range []string{"cross-site", "same-site"} {
+		t.Run(site, func(t *testing.T) {
+			e := newLogoutEnv(t, true)
+			c := e.login(t)
+			hint := e.idTokenFor(t, nil)
+			rec := e.get(logoutGet(hint, "", logoutRedirect, "s-rp"), cookie(c), header("Sec-Fetch-Site", site))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("GET %s logout = %d %q", site, rec.Code, rec.Body.String())
+			}
+			if got := location(t, rec).Query().Get("state"); got != "s-rp" {
+				t.Fatalf("state = %q", got)
+			}
+			// The session must really be gone.
+			r := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery("client-logout", callback, nil), nil)
+			r.Header.Set("Cookie", c)
+			rr := httptest.NewRecorder()
+			e.h.ServeHTTP(rr, r)
+			if got := location(t, rr).Path; got != "/auth/login" {
+				t.Fatalf("session survived %s logout: %q", site, got)
+			}
+		})
+	}
+}
+
+// A cross-site POST with a validated client + registered URI is a real RP
+// form post, not an ambient-authority CSRF; it must be honoured as well.
+func TestOIDCLogoutAcceptsCrossSitePOSTWithValidClient(t *testing.T) {
+	e := newLogoutEnv(t, true)
+	c := e.login(t)
+	body := url.Values{"client_id": {"client-logout"}, "post_logout_redirect_uri": {logoutRedirect}, "state": {"s-rp"}}.Encode()
+	rec := e.postForm("/oauth/logout", body, cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("cross-site POST with client = %d %q", rec.Code, rec.Body.String())
+	}
+	if got := location(t, rec).Query().Get("state"); got != "s-rp" {
+		t.Fatalf("state = %q", got)
+	}
+}
+
+// Without an RP identity, an untrusted cross-site request must not end the
+// session: show a confirmation page with a session-bound, same-origin form.
+func TestOIDCLogoutCrossSiteWithoutIdentityRequiresConfirmation(t *testing.T) {
+	e := newLogoutEnv(t, true)
+	c := e.login(t)
+	rec := e.get("/oauth/logout", cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirmation page = %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+		t.Fatalf("body = %q, want a confirmation page", rec.Body.String())
+	}
+	if cs := rec.Result().Cookies(); len(cs) != 0 {
+		t.Fatalf("confirmation page cleared the session cookie: %+v", cs)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery("client-logout", callback, nil), nil)
+	r.Header.Set("Cookie", c)
+	rr := httptest.NewRecorder()
+	e.h.ServeHTTP(rr, r)
+	if got := location(t, rr).Path; got == "/auth/login" {
+		t.Fatal("confirmation page ended the session")
+	}
+	// A same-origin POST must carry the token from that page to end the
+	// session; an unauthenticated cross-site POST never can.
+	token := confirmationToken(t, rec.Body.String())
+	rec = e.postForm("/oauth/logout", url.Values{"csrf_token": {token}}.Encode(), cookie(c), header("Sec-Fetch-Site", "same-origin"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirmed logout = %d %q", rec.Code, rec.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery("client-logout", callback, nil), nil)
+	r.Header.Set("Cookie", c)
+	e.h.ServeHTTP(rr, r)
+	if got := location(t, rr).Path; got != "/auth/login" {
+		t.Fatalf("confirmed logout left session live: %q", got)
+	}
+}
+
+func confirmationToken(t *testing.T, page string) string {
+	t.Helper()
+	const name = `name="csrf_token" value="`
+	i := strings.Index(page, name)
+	if i < 0 {
+		t.Fatal("no confirmation token in page")
+	}
+	rest := page[i+len(name):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		t.Fatal("unterminated confirmation token")
+	}
+	return html.UnescapeString(rest[:j])
 }
 
 func TestOIDCLogoutUnsupportedMethodsAndMounting(t *testing.T) {
