@@ -195,7 +195,15 @@ func assertInvalidRequest(t *testing.T, rec *httptest.ResponseRecorder) {
 func TestOIDCLogoutEndsSessionAndReturnsLoggedOutPage(t *testing.T) {
 	e := newLogoutEnv(t, true)
 	c := e.login(t)
+	// No id_token_hint means the OP must ask the user to confirm.
 	rec := e.get("/oauth/logout", cookie(c))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirmation page = %d %q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+		t.Fatalf("body = %q, want a confirmation page", rec.Body.String())
+	}
+	rec = e.postForm("/oauth/logout", url.Values{"csrf_token": {confirmationToken(t, rec.Body.String())}}.Encode(), cookie(c))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("logout = %d %q", rec.Code, rec.Body.String())
 	}
@@ -401,19 +409,92 @@ func TestOIDCLogoutAcceptsCrossSiteAndSameSiteNavigationWithHint(t *testing.T) {
 	}
 }
 
-// A cross-site POST with a validated client + registered URI is a real RP
-// form post, not an ambient-authority CSRF; it must be honoured as well.
-func TestOIDCLogoutAcceptsCrossSitePOSTWithValidClient(t *testing.T) {
+// A cross-site POST carrying only a registered client_id is NOT proof that
+// the user asked to log out: a bare client_id is public and can be supplied
+// by an attacker. It must be confirmed even though it is a form post.
+func TestOIDCLogoutCrossSitePOSTWithClientOnlyRequiresConfirmation(t *testing.T) {
 	e := newLogoutEnv(t, true)
 	c := e.login(t)
 	body := url.Values{"client_id": {"client-logout"}, "post_logout_redirect_uri": {logoutRedirect}, "state": {"s-rp"}}.Encode()
-	rec := e.postForm("/oauth/logout", body, cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	rec := e.get(logoutGet("", "client-logout", logoutRedirect, "s-rp"), cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	if rec.Code != http.StatusOK || !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+		t.Fatalf("cross-site GET with client_id only = %d %q, want confirmation", rec.Code, rec.Body.String())
+	}
+	assertSessionLive(t, e, c)
+	// A POST without the confirmation token must not work, whether cross-site
+	// or same-origin.
+	rec = e.postForm("/oauth/logout", body, cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST without token = %d, want 403", rec.Code)
+	}
+	assertSessionLive(t, e, c)
+	rec = e.postForm("/oauth/logout", body, cookie(c), header("Sec-Fetch-Site", "same-origin"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("same-origin POST without token = %d, want 403", rec.Code)
+	}
+	assertSessionLive(t, e, c)
+	// The confirmation form preserves the RP values and, once confirmed,
+	// honours the registered URI and state.
+	confRec := e.get(logoutGet("", "client-logout", logoutRedirect, "s-rp"), cookie(c))
+	bodyWithToken := url.Values{
+		"csrf_token": {confirmationToken(t, confRec.Body.String())},
+		"client_id":  {"client-logout"}, "post_logout_redirect_uri": {logoutRedirect}, "state": {"s-rp"},
+	}.Encode()
+	rec = e.postForm("/oauth/logout", bodyWithToken, cookie(c), header("Sec-Fetch-Site", "same-origin"))
+	if rec.Code != http.StatusFound || location(t, rec).Query().Get("state") != "s-rp" {
+		t.Fatalf("confirmed client-only logout = %d %q", rec.Code, rec.Body.String())
+	}
+	assertSessionDead(t, e, c)
+}
+
+// An ID token is proof of RP identity, not proof that it belongs to the
+// current browser session. A valid hint naming another user (or another
+// session via sid) must not silently end this session.
+func TestOIDCLogoutRequiresHintMatchingCurrentSession(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		claims map[string]any
+	}{
+		{"different subject", map[string]any{"sub": "attacker"}},
+		{"different sid", map[string]any{"sid": "someone-else"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLogoutEnv(t, true)
+			c := e.login(t)
+			hint := e.idTokenFor(t, tc.claims)
+			rec := e.get(logoutGet(hint, "", logoutRedirect, "s-rp"), cookie(c), header("Sec-Fetch-Site", "cross-site"))
+			if rec.Code != http.StatusOK || !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+				t.Fatalf("mismatched hint = %d %q, want confirmation", rec.Code, rec.Body.String())
+			}
+			assertSessionLive(t, e, c)
+		})
+	}
+}
+
+// A request with no Sec-Fetch-Site header (older or non-browser clients) is
+// treated the same as any other unidentified request: the user confirms.
+func TestOIDCLogoutWithoutFetchSiteRequiresConfirmationWithSession(t *testing.T) {
+	e := newLogoutEnv(t, true)
+	c := e.login(t)
+	rec := e.get("/oauth/logout", cookie(c))
+	if rec.Code != http.StatusOK || !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+		t.Fatalf("no Sec-Fetch-Site logout = %d %q, want confirmation", rec.Code, rec.Body.String())
+	}
+	assertSessionLive(t, e, c)
+}
+
+func TestOIDCLogoutAcceptsHintWithMatchingSID(t *testing.T) {
+	e := newLogoutEnv(t, true)
+	c := e.login(t)
+	// The public sid is carried in the cookie; obtain it through a fresh
+	// authorization code redemption, which puts it in the ID token claims.
+	sid := publicSIDForSession(t, e, c)
+	hint := e.idTokenFor(t, map[string]any{"sid": sid})
+	rec := e.get(logoutGet(hint, "", logoutRedirect, "s-rp"), cookie(c), header("Sec-Fetch-Site", "cross-site"))
 	if rec.Code != http.StatusFound {
-		t.Fatalf("cross-site POST with client = %d %q", rec.Code, rec.Body.String())
+		t.Fatalf("matching sid hint logout = %d %q", rec.Code, rec.Body.String())
 	}
-	if got := location(t, rec).Query().Get("state"); got != "s-rp" {
-		t.Fatalf("state = %q", got)
-	}
+	assertSessionDead(t, e, c)
 }
 
 // Without an RP identity, an untrusted cross-site request must not end the
@@ -425,8 +506,9 @@ func TestOIDCLogoutCrossSiteWithoutIdentityRequiresConfirmation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("confirmation page = %d %q", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
-		t.Fatalf("body = %q, want a confirmation page", rec.Body.String())
+	page := rec.Body.String()
+	if !strings.Contains(strings.ToLower(page), "confirm logout") {
+		t.Fatalf("body = %q, want a confirmation page", page)
 	}
 	if cs := rec.Result().Cookies(); len(cs) != 0 {
 		t.Fatalf("confirmation page cleared the session cookie: %+v", cs)
@@ -438,9 +520,15 @@ func TestOIDCLogoutCrossSiteWithoutIdentityRequiresConfirmation(t *testing.T) {
 	if got := location(t, rr).Path; got == "/auth/login" {
 		t.Fatal("confirmation page ended the session")
 	}
-	// A same-origin POST must carry the token from that page to end the
-	// session; an unauthenticated cross-site POST never can.
-	token := confirmationToken(t, rec.Body.String())
+	// A POST without the session-bound token must never end the session,
+	// including a same-origin POST (the confirmation token is checked on all
+	// POSTs that need confirmation).
+	rec = e.postForm("/oauth/logout", url.Values{}.Encode(), cookie(c), header("Sec-Fetch-Site", "same-origin"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("same-origin POST without token = %d, want 403", rec.Code)
+	}
+	assertSessionLive(t, e, c)
+	token := confirmationToken(t, page)
 	rec = e.postForm("/oauth/logout", url.Values{"csrf_token": {token}}.Encode(), cookie(c), header("Sec-Fetch-Site", "same-origin"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("confirmed logout = %d %q", rec.Code, rec.Body.String())
@@ -451,6 +539,40 @@ func TestOIDCLogoutCrossSiteWithoutIdentityRequiresConfirmation(t *testing.T) {
 	e.h.ServeHTTP(rr, r)
 	if got := location(t, rr).Path; got != "/auth/login" {
 		t.Fatalf("confirmed logout left session live: %q", got)
+	}
+}
+
+func publicSIDForSession(t *testing.T, e *logoutEnv, cookiePair string) string {
+	t.Helper()
+	name, value, _ := strings.Cut(cookiePair, "=")
+	r := httptest.NewRequest(http.MethodGet, "/oauth/logout", nil)
+	r.AddCookie(&http.Cookie{Name: name, Value: value})
+	info, ok := e.deps.Sessions.Lookup(r)
+	if !ok {
+		t.Fatal("no live session")
+	}
+	return info.PublicID
+}
+
+func assertSessionLive(t *testing.T, e *logoutEnv, c string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery("client-logout", callback, nil), nil)
+	r.Header.Set("Cookie", c)
+	rr := httptest.NewRecorder()
+	e.h.ServeHTTP(rr, r)
+	if got := location(t, rr).Path; got == "/auth/login" {
+		t.Fatal("session was ended without confirmation")
+	}
+}
+
+func assertSessionDead(t *testing.T, e *logoutEnv, c string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+authQuery("client-logout", callback, nil), nil)
+	r.Header.Set("Cookie", c)
+	rr := httptest.NewRecorder()
+	e.h.ServeHTTP(rr, r)
+	if got := location(t, rr).Path; got != "/auth/login" {
+		t.Fatalf("session survived logout: %q", got)
 	}
 }
 
@@ -519,7 +641,7 @@ func TestOIDCLogoutNotifierHookRunsAfterSessionEnd(t *testing.T) {
 	d.LogoutNotifier = n
 	e.h = server.New(d)
 	c := e.login(t)
-	if rec := e.get("/oauth/logout", cookie(c)); rec.Code != http.StatusOK {
+	if rec := e.get(logoutGet(e.idTokenFor(t, nil), "", "", ""), cookie(c)); rec.Code != http.StatusOK {
 		t.Fatalf("logout = %d", rec.Code)
 	}
 	if n.called != 1 {
