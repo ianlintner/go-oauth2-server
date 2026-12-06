@@ -662,7 +662,7 @@ func TestOIDCLogoutAcceptsClientIDFromMultiAudienceHint(t *testing.T) {
 
 type recordingNotifier struct{ called int }
 
-func (n *recordingNotifier) NotifyLogout(_ http.ResponseWriter, _ *http.Request, _ server.LogoutInfo) {
+func (n *recordingNotifier) NotifyLogout(_ http.ResponseWriter, _ *http.Request, _ *server.LogoutInfo) {
 	n.called++
 }
 

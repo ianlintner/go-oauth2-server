@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 // Ticket 3 supplies the real implementation; the default is a no-op so this
 // slice never sends notifications to unregistered endpoints.
 type LogoutNotifier interface {
-	NotifyLogout(w http.ResponseWriter, r *http.Request, info LogoutInfo)
+	NotifyLogout(w http.ResponseWriter, r *http.Request, info *LogoutInfo)
 }
 
 // LogoutInfo is the context a notifier needs after the session ends. ClientIDs
@@ -24,11 +25,26 @@ type LogoutInfo struct {
 	ClientIDs []string
 	Subject   string
 	PublicSID string
+
+	// PostLogoutRedirect is set only after the request's redirect URI has
+	// been validated against the client's registered URIs. The notifier may
+	// defer the redirect until the front-channel iframes have loaded.
+	PostLogoutRedirect string
+
+	// Handled is set by a notifier that wrote the response itself (the
+	// front-channel page). The endpoint then skips its default response.
+	Handled bool
 }
 
 type noopLogoutNotifier struct{}
 
-func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, LogoutInfo) {}
+func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, *LogoutInfo) {}
+
+// loggedOutPage is a static document: html/template cannot introduce escaping
+// here, but using the template engine keeps all response rendering in one
+// context-safe path (and avoids writing strings straight to the writer).
+var loggedOutPage = template.Must(template.New("logged-out").Parse(
+	"<!DOCTYPE html>\n<html><head><title>Logged out</title></head><body><p>logged out</p></body></html>\n"))
 
 // logoutConfirmPurpose binds the confirmation form to the current session.
 // Named like deviceEntryPurpose rather than "...Token" so credential scanners
@@ -190,11 +206,32 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The subject of any notification is the user whose session just ended,
+	// never the id_token_hint's sub: an old token for another user must not
+	// terminate that user's RPs (the hint only identifies an RP). Resolve it
+	// while the session is still live and fail closed if the user is gone.
+	sessionSubject := ""
+	if hasSession {
+		u, err := h.svc.UserByUsername(r.Context(), info.Username)
+		if err != nil || u.ID == "" {
+			if err == nil {
+				err = fmt.Errorf("user %q no longer exists", info.Username)
+			}
+			h.fail(w, r, oauth.ServerError(fmt.Errorf("logout: cannot resolve session user: %w", err)))
+			return
+		}
+		sessionSubject = u.ID
+	}
+
 	if err := h.sessions.End(w, r); err != nil {
 		h.fail(w, r, oauth.ServerError(err))
 		return
 	}
-	h.logoutNotifier.NotifyLogout(w, r, LogoutInfo{ClientIDs: clientIDs, Subject: subject, PublicSID: publicSID})
+	logoutInfo := &LogoutInfo{ClientIDs: clientIDs, Subject: sessionSubject, PublicSID: publicSID, PostLogoutRedirect: target}
+	h.logoutNotifier.NotifyLogout(w, r, logoutInfo)
+	if logoutInfo.Handled {
+		return
+	}
 
 	if target != "" {
 		w.Header().Set("Location", target)
@@ -202,7 +239,7 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, "<!DOCTYPE html>\n<html><head><title>Logged out</title></head><body><p>logged out</p></body></html>\n")
+	_ = loggedOutPage.Execute(w, nil) // static document, no dynamic data
 }
 
 // logoutConfirmationPage is deliberately plain and script-free, like the
