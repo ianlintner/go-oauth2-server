@@ -3,8 +3,8 @@
 # (https://github.com/ianlintner/oauth2-conformance).
 #
 # Pinned contract commit: b7620924068f32c8800cb23c8d47b6c1b2b6c583
-# (also pinned in conformance-contract.yaml; the manifest schema's `contract`
-# field is a full 40-char SHA before a tag is cut, per ROADMAP.md flow step 2).
+# (the manifest's own pin; conformance-contract.yaml pins a newer revision,
+# 22561c2, which is authoritative for what CI checks out — see README.md).
 #
 # Every profile listed under `profiles` is exercised by
 # `scripts/conformance-run.sh`. A stable scenario that fails in a claimed
