@@ -185,7 +185,7 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			h.renderLogoutConfirmation(w, r, p)
+			h.renderLogoutConfirmation(w, r, p, clientID)
 			return
 		}
 	}
@@ -225,15 +225,21 @@ type logoutConfirmField struct{ Name, Value string }
 // renderLogoutConfirmation never ends the session: it only presents a form
 // whose session-bound token authorizes the subsequent POST. RP values are
 // carried forward so a confirmed logout can still honour a registered
-// post_logout_redirect_uri and echo state.
-func (h *oauthHandlers) renderLogoutConfirmation(w http.ResponseWriter, r *http.Request, p oauth.Params) {
+// post_logout_redirect_uri and echo state. clientID is the resolved identity
+// (from client_id or the hint's registered aud): it must be carried forward
+// even when the original request had no client_id, otherwise confirming a
+// mismatch would fail with "post_logout_redirect_uri requires a client".
+func (h *oauthHandlers) renderLogoutConfirmation(w http.ResponseWriter, r *http.Request, p oauth.Params, clientID string) {
 	token, ok := h.sessions.FormToken(r, logoutConfirmPurpose)
 	if !ok {
 		h.fail(w, r, oauth.AccessDenied("sign in to confirm logout").WithStatus(http.StatusUnauthorized))
 		return
 	}
 	var fields []logoutConfirmField
-	for _, name := range []string{"client_id", "post_logout_redirect_uri", "state"} {
+	if clientID != "" {
+		fields = append(fields, logoutConfirmField{Name: "client_id", Value: clientID})
+	}
+	for _, name := range []string{"post_logout_redirect_uri", "state"} {
 		if v := p.Get(name); v != "" {
 			fields = append(fields, logoutConfirmField{Name: name, Value: v})
 		}

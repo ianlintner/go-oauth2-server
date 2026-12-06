@@ -471,6 +471,38 @@ func TestOIDCLogoutRequiresHintMatchingCurrentSession(t *testing.T) {
 	}
 }
 
+// The confirmation form must carry the RP identity resolved from the hint,
+// even when the raw request had no client_id. Otherwise a user who confirms
+// a mismatched-hint logout gets a 400 and stays signed in.
+func TestOIDCLogoutConfirmationFromMismatchedHintOnlyPreservesClient(t *testing.T) {
+	e := newLogoutEnv(t, true)
+	c := e.login(t)
+	hint := e.idTokenFor(t, map[string]any{"sid": "stale-session-sid"})
+	rec := e.get(logoutGet(hint, "", logoutRedirect, "s-rp"), cookie(c), header("Sec-Fetch-Site", "cross-site"))
+	if rec.Code != http.StatusOK || !strings.Contains(strings.ToLower(rec.Body.String()), "confirm logout") {
+		t.Fatalf("mismatched hint = %d %q, want confirmation", rec.Code, rec.Body.String())
+	}
+	assertSessionLive(t, e, c)
+	page := rec.Body.String()
+	if !strings.Contains(page, `name="client_id" value="client-logout"`) {
+		t.Fatalf("confirmation page does not carry the resolved client_id: %q", page)
+	}
+	body := url.Values{
+		"csrf_token":               {confirmationToken(t, page)},
+		"client_id":                {"client-logout"},
+		"post_logout_redirect_uri": {logoutRedirect},
+		"state":                    {"s-rp"},
+	}.Encode()
+	rec = e.postForm("/oauth/logout", body, cookie(c), header("Sec-Fetch-Site", "same-origin"))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("confirmed hint-only logout = %d %q", rec.Code, rec.Body.String())
+	}
+	if got := location(t, rec).Query().Get("state"); got != "s-rp" {
+		t.Fatalf("state = %q", got)
+	}
+	assertSessionDead(t, e, c)
+}
+
 // A request with no Sec-Fetch-Site header (older or non-browser clients) is
 // treated the same as any other unidentified request: the user confirms.
 func TestOIDCLogoutWithoutFetchSiteRequiresConfirmationWithSession(t *testing.T) {
