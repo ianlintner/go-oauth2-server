@@ -119,6 +119,7 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("/oauth/par", h.par)
 		if d.RegistrationEnabled {
 			mux.HandleFunc("/connect/register", h.register)
+			mux.HandleFunc("/connect/register/", h.clientConfiguration)
 		}
 		if d.Conformance {
 			// The device grant needs the verification page, which needs a
