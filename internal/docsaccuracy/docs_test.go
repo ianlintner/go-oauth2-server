@@ -1,0 +1,140 @@
+// Package docs_test guards the documentation claims that were reverted by the
+// conflict resolution in PR #55's merge commit ee188b6. The review found that
+// CI's green checks did not catch docs drifting out of sync with the code, so
+// these tests assert that the corrected wording from #57 (main 323e574) stays
+// in place and agrees with the implementation and the authoritative pin.
+package docs_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const repoRoot = "../.."
+
+func readRepoFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(b)
+}
+
+func requireContains(t *testing.T, name, body string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if !strings.Contains(body, fragment) {
+			t.Errorf("%s must still say %q", name, fragment)
+		}
+	}
+}
+
+func requireNotContains(t *testing.T, name, body string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if strings.Contains(body, fragment) {
+			t.Errorf("%s must not say %q", name, fragment)
+		}
+	}
+}
+
+func TestREADMEClaimsImplementedExtensionsAndMountedRoutes(t *testing.T) {
+	readme := readRepoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"## Signing algorithm",
+		"JAR (RFC 9101 request objects) and RAR (RFC 9396 `authorization_details`) are implemented in `jar.go`/`rar.go` and advertised in discovery",
+		"/oauth/logout",
+		"/connect/register",
+		"/connect/register/{id}",
+		"/healthz",
+		"/health",
+		"/metrics",
+	)
+	requireNotContains(t, "README.md", readme,
+		"JAR, RAR, client assertions (RFC 9101/9396/7523) are not implemented",
+	)
+}
+
+func TestExtendedGrantsDocsSayJARAndRARAreImplemented(t *testing.T) {
+	body := readRepoFile(t, "docs/extended-grants.md")
+	requireContains(t, "docs/extended-grants.md", body,
+		"JAR (RFC 9101) and RAR (RFC 9396) are implemented in",
+		"Client assertions (RFC 7523 `private_key_jwt` / `client_secret_jwt`)",
+		"are implemented as well",
+	)
+	requireNotContains(t, "docs/extended-grants.md", body,
+		"JAR, RAR, client assertions (RFC 9101/9396/7523) are\n  not implemented",
+	)
+}
+
+func TestConformanceManifestDoesNotMisstateThePin(t *testing.T) {
+	manifest := readRepoFile(t, "conformance.yaml")
+	contract := readRepoFile(t, "conformance-contract.yaml")
+
+	requireNotContains(t, "conformance.yaml", manifest,
+		"also pinned in conformance-contract.yaml",
+	)
+	requireContains(t, "conformance.yaml", manifest,
+		"conformance-contract.yaml pins a newer revision,\n# 22561c2, which is authoritative for what CI checks out",
+	)
+
+	// The authoritative pin must really be the short SHA cited by the docs.
+	var authoritative string
+	for _, line := range strings.Split(contract, "\n") {
+		if strings.HasPrefix(line, "commit:") {
+			authoritative = strings.TrimSpace(strings.TrimPrefix(line, "commit:"))
+			break
+		}
+	}
+	if !strings.HasPrefix(authoritative, "22561c2") {
+		t.Fatalf("conformance-contract.yaml pin = %q, want 22561c2...", authoritative)
+	}
+	if !strings.Contains(manifest, authoritative[:7]) {
+		t.Errorf("conformance.yaml must name the authoritative pin %s", authoritative[:7])
+	}
+	doc := readRepoFile(t, "docs/sender-constrained.md")
+	if !strings.Contains(doc, authoritative[:7]) {
+		t.Errorf("docs/sender-constrained.md must name the authoritative pin %s", authoritative[:7])
+	}
+}
+
+func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
+	doc := readRepoFile(t, "docs/sender-constrained.md")
+	requireContains(t, "docs/sender-constrained.md", doc,
+		"Pinned contract: `22561c2`",
+		"the authoritative pin used by CI",
+		"12 are `stable` at `22561c2`",
+		"8 DPoP scenarios:",
+		"4 mTLS scenarios:",
+		"tls-client-auth-dn",
+		"All four\n`sender-constrained.mtls.*` fixtures are `stable`",
+	)
+	requireNotContains(t, "docs/sender-constrained.md", doc,
+		"Pinned contract: `b762092`",
+		"7 DPoP scenarios below are exercised",
+		"mTLS transport missing",
+	)
+}
+
+func TestDocsClaimsMatchImplementation(t *testing.T) {
+	server := readRepoFile(t, "internal/server/server.go")
+	for _, route := range []string{"/oauth/logout", "/connect/register", "/healthz", "/health", "/metrics"} {
+		if !strings.Contains(server, route) {
+			t.Errorf("server.go no longer mounts %s; README claim would be stale", route)
+		}
+	}
+	discovery := readRepoFile(t, "internal/server/oauth.go")
+	for _, field := range []string{"request_parameter_supported", "authorization_details_types_supported"} {
+		if !strings.Contains(discovery, field) {
+			t.Errorf("discovery no longer advertises %s; docs claim would be stale", field)
+		}
+	}
+	for _, file := range []string{"internal/authcode/jar.go", "internal/authcode/rar.go", "internal/authcode/jwtbearer.go", "internal/authcode/client_secret_jwt.go"} {
+		if _, err := os.Stat(filepath.Join(repoRoot, file)); err != nil {
+			t.Errorf("implementation file %s missing; docs claim would be stale: %v", file, err)
+		}
+	}
+}
