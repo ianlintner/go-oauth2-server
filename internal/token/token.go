@@ -34,7 +34,7 @@ const AccessTokenType = "at+jwt"
 // LogoutTokenType is the JOSE typ header of an OIDC Back-Channel Logout
 // token (Back-Channel Logout 1.0 §2.4). It is signed with the same RS256
 // key set as id_tokens, so the published JWKS verifies it.
-const LogoutTokenType = "logout+jwt"
+const LogoutTokenType = "logout+jwt" // #nosec G101 -- public JOSE typ value, not a credential
 
 // LogoutTokenTTL is the validity window of a logout token. Short-lived by
 // design: a logout token is a one-shot event notification.

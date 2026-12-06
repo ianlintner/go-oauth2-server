@@ -2,9 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"html"
+	"html/template"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +18,28 @@ import (
 // the user's logout. Redirects are never followed: only the registered URI
 // may be contacted.
 const logoutHTTPTimeout = time.Second
+
+// logoutPageTemplate renders the front-channel logout document. html/template
+// performs context-aware escaping: iframe sources are URL-escaped and the
+// post-logout redirect is escaped as a JavaScript string literal, so neither
+// can break out of its context. No untrusted value is interpolated raw.
+const logoutPageTemplate = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Logging out...</title></head>
+<body><p>Logging out...</p>
+{{range .Frames}}<iframe src="{{.}}" style="display:none" sandbox="allow-scripts allow-same-origin"></iframe>
+{{end}}{{if .Redirect}}<script>setTimeout(function(){ window.location.href = {{.Redirect}}; }, {{.Delay}});</script>
+{{end}}</body></html>
+`
+
+var parsedLogoutPage = template.Must(template.New("logout").Parse(logoutPageTemplate))
+
+// logoutPageData is the view model for logoutPageTemplate. Frames holds only
+// validated absolute http(s) URLs resolved from the client registry.
+type logoutPageData struct {
+	Frames   []string
+	Redirect string
+	Delay    int64
+}
 
 // LogoutBroadcaster implements Front-Channel Logout 1.0 and Back-Channel
 // Logout 1.0 for the clients that actually received tokens in the ending
@@ -74,8 +95,8 @@ func (b *LogoutBroadcaster) NotifyLogout(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	page := b.frontChannelPage(info, metas)
-	if page == "" {
+	page, ok := b.frontChannelData(info, metas)
+	if !ok {
 		return
 	}
 	info.Handled = true
@@ -87,14 +108,18 @@ func (b *LogoutBroadcaster) NotifyLogout(w http.ResponseWriter, r *http.Request,
 		"default-src 'none'; script-src 'unsafe-inline'; frame-src https: http:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	_, _ = io.WriteString(w, page)
+	if err := parsedLogoutPage.Execute(w, page); err != nil {
+		// Execution can only fail if the response writer itself fails; there
+		// is nothing left to write at that point.
+		b.log().WarnContext(r.Context(), "logout: cannot render front-channel page", "error", err)
+	}
 }
 
-// frontChannelPage renders one hidden iframe per notified client that
+// frontChannelData renders one hidden iframe per notified client that
 // registered a frontchannel_logout_uri, and sends the back-channel tokens.
-// It returns the empty string when there is nothing to render.
-func (b *LogoutBroadcaster) frontChannelPage(info *LogoutInfo, metas []clientLogoutMeta) string {
-	var frames strings.Builder
+// It returns ok=false when there is nothing to render.
+func (b *LogoutBroadcaster) frontChannelData(info *LogoutInfo, metas []clientLogoutMeta) (logoutPageData, bool) {
+	data := logoutPageData{}
 	ctx := context.Background() // the session has ended; no request-scoped data is needed
 	for _, c := range metas {
 		if c.BackURI != "" && info.Subject != "" {
@@ -122,33 +147,18 @@ func (b *LogoutBroadcaster) frontChannelPage(info *LogoutInfo, metas []clientLog
 			q.Set("sid", info.PublicSID)
 		}
 		u.RawQuery = q.Encode()
-		// html/template escaping would be enough for the attribute, but use
-		// html.EscapeString explicitly so quotes/< cannot break out.
-		frames.WriteString(`<iframe src="` + html.EscapeString(u.String()) + `" style="display:none" sandbox="allow-scripts allow-same-origin"></iframe>` + "\n")
+		data.Frames = append(data.Frames, u.String())
 	}
-	if frames.Len() == 0 {
-		return ""
+	if len(data.Frames) == 0 {
+		return data, false
 	}
 	delay := b.RedirectDelay
 	if delay <= 0 {
 		delay = 2 * time.Second
 	}
-	var redirect string
-	if info.PostLogoutRedirect != "" {
-		// JSON-encode the validated URL, then neutralize '<' and '/' so a
-		// registered URI containing </script> cannot close the script element.
-		encoded, err := json.Marshal(info.PostLogoutRedirect)
-		if err != nil {
-			encoded = []byte(`""`)
-		}
-		js := strings.ReplaceAll(strings.ReplaceAll(string(encoded), "<", `\u003C`), "/", `\/`)
-		redirect = `<script>setTimeout(function(){ window.location.href = ` + js + `; }, ` +
-			jsonNumber(delay.Milliseconds()) + `);</script>` + "\n"
-	}
-	return `<!DOCTYPE html>` + "\n" +
-		`<html lang="en"><head><meta charset="utf-8"><title>Logging out...</title></head>` + "\n" +
-		`<body><p>Logging out...</p>` + "\n" + frames.String() + redirect +
-		`</body></html>` + "\n"
+	data.Delay = delay.Milliseconds()
+	data.Redirect = info.PostLogoutRedirect // html/template escapes it as a JS string
+	return data, true
 }
 
 func (b *LogoutBroadcaster) postLogoutToken(ctx context.Context, target, token string) error {
@@ -184,9 +194,4 @@ func (b *LogoutBroadcaster) log() *slog.Logger {
 		return slog.Default()
 	}
 	return b.Logger
-}
-
-func jsonNumber(n int64) string {
-	b, _ := json.Marshal(n)
-	return string(b)
 }

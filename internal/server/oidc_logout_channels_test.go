@@ -426,6 +426,27 @@ func TestFrontchannelIframeEscapingAndPostLogoutRedirect(t *testing.T) {
 	}
 }
 
+func TestFrontchannelRedirectCannotBreakScriptContext(t *testing.T) {
+	// The redirect is registered, but a quote/angle-bracket-bearing registered
+	// URI must still be rendered as a JS string, never as executable markup.
+	evilRedirect := `https://client.example/done?x=</script><script>alert(1)</script>&y="q"`
+	e := newChannelEnv(t, []channelClient{{id: "client-logout", loggedIn: true,
+		frontURI: "https://rp.example/fc", frontSessionRequired: true,
+		postLogout: []string{evilRedirect}}})
+	c := e.loginAndIssueTokens(t)
+	rec := e.getWithCookie(logoutGet(e.idToken(t), "", evilRedirect, ""), c)
+	body := rec.Body.String()
+	if strings.Contains(body, "<script>alert(1)</script>") || strings.Contains(body, `</script><script>`) {
+		t.Fatalf("redirect broke out of the script context: %s", body)
+	}
+	if !strings.Contains(strings.ToLower(body), `\u003c/script\u003e`) {
+		t.Fatalf("redirect not escaped as a JS string: %s", body)
+	}
+	if strings.Count(body, "<script>") != 1 {
+		t.Fatalf("unexpected script elements in %s", body)
+	}
+}
+
 func TestLogoutChannelDiscoveryFlags(t *testing.T) {
 	on := newChannelEnv(t, nil)
 	doc := jsonBody(t, on.get("/.well-known/openid-configuration"))
