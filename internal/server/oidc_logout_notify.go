@@ -9,15 +9,20 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/netutil"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
-// logoutHTTPTimeout bounds back-channel delivery so a slow RP cannot delay
-// the user's logout. Redirects are never followed: only the registered URI
-// may be contacted.
-const logoutHTTPTimeout = time.Second
+// logoutHTTPTimeout bounds each back-channel delivery; logoutHTTPBudget bounds
+// all deliveries together so N slow RPs cannot delay logout by N seconds.
+// Redirects are never followed: only the registered URI may be contacted.
+const (
+	logoutHTTPTimeout = time.Second
+	logoutHTTPBudget  = 1500 * time.Millisecond
+)
 
 // logoutPageTemplate renders the front-channel logout document. html/template
 // performs context-aware escaping: iframe sources are URL-escaped and the
@@ -51,8 +56,10 @@ type LogoutBroadcaster struct {
 	Issuer  string
 	Logger  *slog.Logger
 
-	// HTTPClient is optional; the default has a bounded timeout and refuses
-	// redirects. Tests may inject one to observe requests.
+	// HTTPClient is optional; the default has a bounded timeout, refuses
+	// redirects and only dials public addresses (no request- or
+	// registration-supplied target may reach loopback/RFC1918/metadata IPs).
+	// Tests may inject one to observe requests.
 	HTTPClient *http.Client
 
 	// RedirectDelay is the delay before the browser follows a validated
@@ -120,29 +127,19 @@ func (b *LogoutBroadcaster) NotifyLogout(w http.ResponseWriter, r *http.Request,
 // It returns ok=false when there is nothing to render.
 func (b *LogoutBroadcaster) frontChannelData(info *LogoutInfo, metas []clientLogoutMeta) (logoutPageData, bool) {
 	data := logoutPageData{}
-	ctx := context.Background() // the session has ended; no request-scoped data is needed
+	ctx, cancel := context.WithTimeout(context.Background(), logoutHTTPBudget)
+	defer cancel() // the session has ended; no request-scoped data is needed
+	b.sendBackChannel(ctx, info, metas)
 	for _, c := range metas {
-		if c.BackURI != "" && info.Subject != "" {
-			sid := ""
-			if c.BackSessionRequired {
-				sid = info.PublicSID
-			}
-			token, err := b.Tokens.IssueLogoutToken(ctx, oauth.LogoutTokenParams{ClientID: c.ID, Subject: info.Subject, SessionID: sid})
-			if err != nil {
-				b.log().WarnContext(ctx, "logout: cannot sign back-channel logout token", "client_id", c.ID, "error", err)
-			} else if err := b.postLogoutToken(ctx, c.BackURI, token); err != nil {
-				b.log().WarnContext(ctx, "logout: back-channel delivery failed", "client_id", c.ID, "error", err)
-			}
-		}
-		if c.FrontURI == "" {
-			continue
-		}
 		u, err := url.Parse(c.FrontURI)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			continue
 		}
 		q := u.Query()
 		q.Set("iss", b.Issuer)
+		if c.FrontSessionRequired && info.PublicSID == "" {
+			b.log().WarnContext(ctx, "logout: frontchannel session required but no public sid is available", "client_id", c.ID)
+		}
 		if c.FrontSessionRequired && info.PublicSID != "" {
 			q.Set("sid", info.PublicSID)
 		}
@@ -161,11 +158,53 @@ func (b *LogoutBroadcaster) frontChannelData(info *LogoutInfo, metas []clientLog
 	return data, true
 }
 
+// sendBackChannel signs and POSTs one logout token per notified client with a
+// back-channel URI. Sends run concurrently under a single overall deadline:
+// a slow RP must not add its timeout to every other RP's.
+func (b *LogoutBroadcaster) sendBackChannel(ctx context.Context, info *LogoutInfo, metas []clientLogoutMeta) {
+	if info.Subject == "" {
+		b.log().WarnContext(ctx, "logout: no session subject, skipping back-channel delivery")
+		return
+	}
+	var wg sync.WaitGroup
+	for _, c := range metas {
+		if c.BackURI == "" {
+			continue
+		}
+		sid := ""
+		if c.BackSessionRequired {
+			sid = info.PublicSID
+			if sid == "" {
+				b.log().WarnContext(ctx, "logout: backchannel session required but no public sid is available", "client_id", c.ID)
+			}
+		}
+		wg.Add(1)
+		go func(c clientLogoutMeta, sid string) {
+			defer wg.Done()
+			token, err := b.Tokens.IssueLogoutToken(ctx, oauth.LogoutTokenParams{ClientID: c.ID, Subject: info.Subject, SessionID: sid})
+			if err != nil {
+				b.log().WarnContext(ctx, "logout: cannot sign back-channel logout token", "client_id", c.ID, "error", err)
+				return
+			}
+			if err := b.postLogoutToken(ctx, c.BackURI, token); err != nil {
+				b.log().WarnContext(ctx, "logout: back-channel delivery failed", "client_id", c.ID, "error", err)
+			}
+		}(c, sid)
+	}
+	wg.Wait()
+}
+
 func (b *LogoutBroadcaster) postLogoutToken(ctx context.Context, target, token string) error {
 	client := b.HTTPClient
 	if client == nil {
+		// The target comes from client registration. Resolve and pin the IP,
+		// rejecting loopback, RFC1918, link-local/multicast and unspecified
+		// addresses so a registrant cannot turn logout into an SSRF probe.
 		client = &http.Client{
 			Timeout: logoutHTTPTimeout,
+			Transport: &http.Transport{
+				DialContext: netutil.PublicDialContext(false),
+			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

@@ -146,11 +146,20 @@ func newChannelEnv(t *testing.T, clients []channelClient) *channelEnv {
 		t.Fatal(err)
 	}
 	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: true,
-		Tokens: tokens, Clients: st.Clients()}
+		Tokens: tokens, Clients: st.Clients(),
+		LogoutHTTPClient: &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	e := &channelEnv{store: st, tokens: tokens, keys: ks, clock: clk, deps: deps, sess: sess, clientByID: byID}
 	// Wrap the handler so tests can swap in receivers after construction.
 	e.h = server.New(deps)
 	return e
+}
+
+// useDefaultLogoutClient rebuilds the handler without a test HTTP client so
+// the production public-only dialer is exercised.
+func (e *channelEnv) useDefaultLogoutClient() {
+	d := e.deps
+	d.LogoutHTTPClient = nil
+	e.h = server.New(d)
 }
 
 // loginAndIssueTokens performs a browser login and redeems a code for each

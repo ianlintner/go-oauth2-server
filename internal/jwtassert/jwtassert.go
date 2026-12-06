@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/ianlintner/go-oauth2-server/internal/netutil"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
@@ -296,10 +297,7 @@ func (c *Cache) dialContext() func(context.Context, string, string) (net.Conn, e
 }
 
 func (c *Cache) ipAllowed(ip net.IP) bool {
-	if c.allowLoopback && ip.IsLoopback() {
-		return true
-	}
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+	return netutil.IPAllowed(ip, c.allowLoopback)
 }
 
 // Fetch returns a freshly validated JWKS, using cached entries until their

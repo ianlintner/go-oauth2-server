@@ -47,6 +47,10 @@ type Deps struct {
 	// no-op so no notification is sent before ticket 3.
 	LogoutNotifier LogoutNotifier
 
+	// LogoutHTTPClient optionally overrides the back-channel HTTP client. The
+	// default refuses redirects and dials only public addresses.
+	LogoutHTTPClient *http.Client
+
 	// Tokens enables the token-lifecycle endpoints (introspection,
 	// revocation, JWKS) and discovery extension. When Service/Sessions are
 	// supplied it must also be non-nil, or those endpoints answer 500.

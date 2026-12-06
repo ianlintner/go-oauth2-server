@@ -47,14 +47,17 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 		lg = slog.Default()
 	}
 	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg}
+	newBroadcaster := func() *LogoutBroadcaster {
+		return &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger, HTTPClient: d.LogoutHTTPClient}
+	}
 	if d.LogoutNotifier != nil {
 		h.logoutNotifier = d.LogoutNotifier
 	} else if h.logoutEnabled && d.Logger != nil {
-		h.logoutNotifier = &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger}
+		h.logoutNotifier = newBroadcaster()
 	} else if h.logoutEnabled {
 		// With no configured logger, still notify: failures are silent but
 		// never block logout. Production supplies a logger.
-		h.logoutNotifier = &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer}
+		h.logoutNotifier = newBroadcaster()
 	} else {
 		h.logoutNotifier = noopLogoutNotifier{}
 	}
