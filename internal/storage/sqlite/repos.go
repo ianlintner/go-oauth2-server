@@ -88,9 +88,9 @@ func (r *clientRepo) Create(ctx context.Context, c oauth.Client) error {
 		return err
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO clients (id, name, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Name, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, public,
+		`INSERT INTO clients (id, name, registration_token_hash, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, c.RegistrationTokenHash, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, public,
 		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
 		c.JWKS, c.JWKSURI, requireSigned, c.TLSClientAuthSubjectDN, certBound,
 		encodeList(c.PostLogoutRedirectURIs), c.FrontchannelLogoutURI, frontRequired, c.BackchannelLogoutURI, backRequired)
@@ -105,9 +105,9 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		resources, actors, postLogouts                                string
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required
+		`SELECT id, name, registration_token_hash, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required
 		 FROM clients WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.SecretHash, &c.ClientSecretJWT, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound, &postLogouts, &c.FrontchannelLogoutURI, &frontRequired, &c.BackchannelLogoutURI, &backRequired)
+		Scan(&c.ID, &c.Name, &c.RegistrationTokenHash, &c.SecretHash, &c.ClientSecretJWT, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound, &postLogouts, &c.FrontchannelLogoutURI, &frontRequired, &c.BackchannelLogoutURI, &backRequired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Client{}, oauth.ErrNotFound
 	}
@@ -138,6 +138,61 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		return oauth.Client{}, err
 	}
 	return c, nil
+}
+
+// Update replaces the mutable metadata of an existing client. The id and the
+// registration token digest are deliberately excluded: a management token
+// may never be replaced or retargeted through a metadata update.
+func (r *clientRepo) Update(ctx context.Context, c oauth.Client) error {
+	if err := jwtassert.ValidateClientRegistration(c); err != nil {
+		return err
+	}
+	if err := oauth.ValidateLogoutMetadata(c); err != nil {
+		return err
+	}
+	frontRequired, backRequired := 0, 0
+	if c.FrontchannelLogoutSessionRequired {
+		frontRequired = 1
+	}
+	if c.BackchannelLogoutSessionRequired {
+		backRequired = 1
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE clients SET name = ?, secret_hash = ?, client_secret_jwt = ?, auth_method = ?, public = ?,
+		 redirect_uris = ?, scopes = ?, grant_types = ?, resources = ?, allowed_actors = ?, jwks = ?, jwks_uri = ?,
+		 require_signed_request_object = ?, tls_client_auth_subject_dn = ?, tls_client_certificate_bound_access_tokens = ?,
+		 post_logout_redirect_uris = ?, frontchannel_logout_uri = ?, frontchannel_logout_session_required = ?,
+		 backchannel_logout_uri = ?, backchannel_logout_session_required = ? WHERE id = ?`,
+		c.Name, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, boolInt(c.Public),
+		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
+		c.JWKS, c.JWKSURI, boolInt(c.RequireSignedRequestObject), c.TLSClientAuthSubjectDN,
+		boolInt(c.TLSClientCertificateBoundAccessTokens), encodeList(c.PostLogoutRedirectURIs),
+		c.FrontchannelLogoutURI, frontRequired, c.BackchannelLogoutURI, backRequired, c.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return oauth.ErrNotFound
+	}
+	return nil
+}
+
+// Delete removes the client (and with it its registration token digest). It
+// is idempotent, so a racing or repeated management delete cannot fail.
+func (r *clientRepo) Delete(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM clients WHERE id = ?`, id)
+	return err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // --- users ---
@@ -426,6 +481,36 @@ func (r *refreshRepo) RevokeFamily(ctx context.Context, familyID string, now tim
 	return int(n), nil
 }
 
+// RevokeByClient kills every refresh token of a client, including new tokens
+// in those families, by revoking each family. It is idempotent.
+func (r *refreshRepo) RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT family_id FROM refresh_tokens WHERE client_id = ?`, clientID)
+	if err != nil {
+		return 0, err
+	}
+	var families []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		families = append(families, f)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, f := range families {
+		n, err := r.RevokeFamily(ctx, f, now)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
 // --- access tokens ---
 
 type accessTokenRepo struct{ db execer }
@@ -556,6 +641,46 @@ func (r *accessTokenRepo) RevokeByGrant(ctx context.Context, grantID string, now
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE access_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`,
 		nanos(now), grantID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// RevokeByClient revokes every access token already issued to clientID and
+// marks its grants revoked so tokens minted later under one of those grants
+// are dead on arrival. It is idempotent.
+func (r *accessTokenRepo) RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT grant_id FROM access_tokens WHERE client_id = ? AND grant_id <> ''`, clientID)
+	if err != nil {
+		return 0, err
+	}
+	var grants []string
+	for rows.Next() {
+		var g string
+		if err := rows.Scan(&g); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		grants = append(grants, g)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	for _, g := range grants {
+		if _, err := r.db.ExecContext(ctx,
+			`INSERT OR IGNORE INTO revoked_grants (grant_id, revoked_at) VALUES (?, ?)`,
+			g, nanos(now)); err != nil {
+			return 0, err
+		}
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE access_tokens SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL`,
+		nanos(now), clientID)
 	if err != nil {
 		return 0, err
 	}

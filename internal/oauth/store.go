@@ -39,6 +39,10 @@ type Client struct {
 	ID         string
 	Name       string
 	SecretHash string
+	// RegistrationTokenHash is the SHA-256 digest (hex) of the RFC 7592
+	// registration_access_token minted at dynamic registration. Empty for
+	// seeded/static clients: those are not manageable through RFC 7592.
+	RegistrationTokenHash string
 	// ClientSecretJWT is the raw secret used as the HMAC key to verify
 	// client_secret_jwt assertions (RFC 7523 §2.2). It is populated only for
 	// clients registered with that method, is never returned by an API, and is
@@ -264,6 +268,11 @@ type ClientRepository interface {
 	Create(ctx context.Context, c Client) error
 	// Get returns ErrNotFound if absent.
 	Get(ctx context.Context, id string) (Client, error)
+	// Update replaces the mutable metadata of an existing client, leaving its
+	// id and registration token digest untouched. ErrNotFound if absent.
+	Update(ctx context.Context, c Client) error
+	// Delete removes a client and its registration token. It is idempotent.
+	Delete(ctx context.Context, id string) error
 }
 
 // UserRepository stores resource owners.
@@ -392,6 +401,9 @@ type RefreshTokenRepository interface {
 	// were newly revoked. Revoking an unknown or already-revoked family is
 	// not an error.
 	RevokeFamily(ctx context.Context, familyID string, now time.Time) (int, error)
+	// RevokeByClient revokes every refresh token belonging to clientID and
+	// reports the number newly revoked. Unknown clients match nothing.
+	RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error)
 }
 
 // AccessTokenRepository stores issued access tokens for revocation and
@@ -409,6 +421,9 @@ type AccessTokenRepository interface {
 	// an unknown or already-revoked grant is not an error. An empty grantID
 	// matches nothing: "" marks unlinked legacy rows, never a wildcard.
 	RevokeByGrant(ctx context.Context, grantID string, now time.Time) (int, error)
+	// RevokeByClient revokes every access token issued to clientID and
+	// reports the number newly revoked. Unknown clients match nothing.
+	RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error)
 }
 
 // ApprovalRepository stores resource-owner approvals of clients.
