@@ -49,6 +49,12 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg}
 	if d.LogoutNotifier != nil {
 		h.logoutNotifier = d.LogoutNotifier
+	} else if h.logoutEnabled && d.Logger != nil {
+		h.logoutNotifier = &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger}
+	} else if h.logoutEnabled {
+		// With no configured logger, still notify: failures are silent but
+		// never block logout. Production supplies a logger.
+		h.logoutNotifier = &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer}
 	} else {
 		h.logoutNotifier = noopLogoutNotifier{}
 	}
@@ -415,6 +421,11 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce"}
 	if h.logoutEnabled {
 		doc["end_session_endpoint"] = strings.TrimRight(h.issuer, "/") + "/oauth/logout"
+		// OIDC Front-Channel Logout 1.0 §4 and Back-Channel Logout 1.0 §5.
+		doc["frontchannel_logout_supported"] = true
+		doc["frontchannel_logout_session_supported"] = true
+		doc["backchannel_logout_supported"] = true
+		doc["backchannel_logout_session_supported"] = true
 	}
 	writeJSON(w, http.StatusOK, doc)
 }

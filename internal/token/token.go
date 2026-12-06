@@ -31,6 +31,15 @@ const DefaultAccessTokenTTL = time.Hour
 // AccessTokenType is the JOSE typ header for access tokens (RFC 9068 §2.1).
 const AccessTokenType = "at+jwt"
 
+// LogoutTokenType is the JOSE typ header of an OIDC Back-Channel Logout
+// token (Back-Channel Logout 1.0 §2.4). It is signed with the same RS256
+// key set as id_tokens, so the published JWKS verifies it.
+const LogoutTokenType = "logout+jwt"
+
+// LogoutTokenTTL is the validity window of a logout token. Short-lived by
+// design: a logout token is a one-shot event notification.
+const LogoutTokenTTL = 120 * time.Second
+
 // TokenTypeName is the RFC 6749 §7.1 token_type value for a bearer token.
 const TokenTypeName = "Bearer"
 
@@ -67,6 +76,11 @@ type Config struct {
 	IDSigner   Signer
 	IDVerifier oauth.Verifier
 
+	// LogoutSigner signs OIDC Back-Channel Logout tokens with typ
+	// "logout+jwt" using the published RS256 key set. Optional: without it
+	// IssueLogoutToken fails closed.
+	LogoutSigner Signer
+
 	Store  oauth.Store
 	Clock  oauth.Clock
 	Random oauth.Random
@@ -77,16 +91,17 @@ type Config struct {
 
 // Service is the token-lifecycle engine.
 type Service struct {
-	issuer   string
-	signer   Signer
-	verifier oauth.Verifier
-	keys     KeySet
-	idSigner Signer
-	idVer    oauth.Verifier
-	store    oauth.Store
-	clock    oauth.Clock
-	rnd      oauth.Random
-	ttl      time.Duration
+	issuer       string
+	signer       Signer
+	verifier     oauth.Verifier
+	keys         KeySet
+	idSigner     Signer
+	idVer        oauth.Verifier
+	logoutSigner Signer
+	store        oauth.Store
+	clock        oauth.Clock
+	rnd          oauth.Random
+	ttl          time.Duration
 }
 
 // New validates cfg and returns a Service. It fails closed when a required
@@ -105,16 +120,17 @@ func New(cfg Config) (*Service, error) {
 		return nil, errors.New("token: signer key id is empty")
 	}
 	s := &Service{
-		issuer:   cfg.Issuer,
-		signer:   cfg.Signer,
-		verifier: cfg.Verifier,
-		keys:     cfg.Keys,
-		idSigner: cfg.IDSigner,
-		idVer:    cfg.IDVerifier,
-		store:    cfg.Store,
-		clock:    cfg.Clock,
-		rnd:      cfg.Random,
-		ttl:      cfg.AccessTokenTTL,
+		issuer:       cfg.Issuer,
+		signer:       cfg.Signer,
+		verifier:     cfg.Verifier,
+		keys:         cfg.Keys,
+		idSigner:     cfg.IDSigner,
+		idVer:        cfg.IDVerifier,
+		logoutSigner: cfg.LogoutSigner,
+		store:        cfg.Store,
+		clock:        cfg.Clock,
+		rnd:          cfg.Random,
+		ttl:          cfg.AccessTokenTTL,
 	}
 	if s.ttl <= 0 {
 		s.ttl = DefaultAccessTokenTTL
@@ -802,4 +818,41 @@ func (s *Service) VerifyIDTokenHint(ctx context.Context, idt string) (map[string
 		return nil, oauth.InvalidRequest("id_token_hint issuer mismatch")
 	}
 	return claims, nil
+}
+
+// IssueLogoutToken signs an OIDC Back-Channel Logout token with the same
+// RS256 key set as id_tokens, but with JOSE typ "logout+jwt". The claims are
+// iss, aud, iat, exp (short window), jti, the mandatory events object and sub;
+// sid only when supplied. A logout token NEVER carries nonce (§2.4).
+func (s *Service) IssueLogoutToken(ctx context.Context, p oauth.LogoutTokenParams) (string, error) {
+	if s.logoutSigner == nil {
+		return "", oauth.ServerError(errors.New("token: logout signer not configured"))
+	}
+	if p.ClientID == "" || p.Subject == "" {
+		return "", oauth.ServerError(errors.New("token: logout token requires client and subject"))
+	}
+	raw, err := s.rnd.Bytes(jtiBytes)
+	if err != nil {
+		return "", oauth.ServerError(fmt.Errorf("token: logout jti: %w", err))
+	}
+	now := s.clock.Now()
+	claims := map[string]any{
+		"iss": s.issuer,
+		"aud": p.ClientID,
+		"iat": now.Unix(),
+		"exp": now.Add(LogoutTokenTTL).Unix(),
+		"jti": hex.EncodeToString(raw),
+		"events": map[string]any{
+			"http://schemas.openid.net/event/backchannel-logout": map[string]any{},
+		},
+		"sub": p.Subject,
+	}
+	if p.SessionID != "" {
+		claims["sid"] = p.SessionID
+	}
+	rawJWT, err := s.logoutSigner.Sign(ctx, claims)
+	if err != nil {
+		return "", oauth.ServerError(err)
+	}
+	return rawJWT, nil
 }

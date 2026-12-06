@@ -15,7 +15,7 @@ import (
 // Ticket 3 supplies the real implementation; the default is a no-op so this
 // slice never sends notifications to unregistered endpoints.
 type LogoutNotifier interface {
-	NotifyLogout(w http.ResponseWriter, r *http.Request, info LogoutInfo)
+	NotifyLogout(w http.ResponseWriter, r *http.Request, info *LogoutInfo)
 }
 
 // LogoutInfo is the context a notifier needs after the session ends. ClientIDs
@@ -24,11 +24,20 @@ type LogoutInfo struct {
 	ClientIDs []string
 	Subject   string
 	PublicSID string
+
+	// PostLogoutRedirect is set only after the request's redirect URI has
+	// been validated against the client's registered URIs. The notifier may
+	// defer the redirect until the front-channel iframes have loaded.
+	PostLogoutRedirect string
+
+	// Handled is set by a notifier that wrote the response itself (the
+	// front-channel page). The endpoint then skips its default response.
+	Handled bool
 }
 
 type noopLogoutNotifier struct{}
 
-func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, LogoutInfo) {}
+func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, *LogoutInfo) {}
 
 // logoutConfirmPurpose binds the confirmation form to the current session.
 // Named like deviceEntryPurpose rather than "...Token" so credential scanners
@@ -194,7 +203,11 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, oauth.ServerError(err))
 		return
 	}
-	h.logoutNotifier.NotifyLogout(w, r, LogoutInfo{ClientIDs: clientIDs, Subject: subject, PublicSID: publicSID})
+	logoutInfo := &LogoutInfo{ClientIDs: clientIDs, Subject: subject, PublicSID: publicSID, PostLogoutRedirect: target}
+	h.logoutNotifier.NotifyLogout(w, r, logoutInfo)
+	if logoutInfo.Handled {
+		return
+	}
 
 	if target != "" {
 		w.Header().Set("Location", target)

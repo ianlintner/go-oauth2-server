@@ -58,3 +58,18 @@ type Signer interface {
 type Verifier interface {
 	Verify(ctx context.Context, token string) (map[string]any, error)
 }
+
+// LogoutTokenParams identifies one RP and the subject/session being logged
+// out. SessionID is the public sid, included only when the RP registered
+// backchannel_logout_session_required (Back-Channel Logout §2.4).
+type LogoutTokenParams struct {
+	ClientID  string
+	Subject   string
+	SessionID string
+}
+
+// LogoutTokenIssuer signs OIDC Back-Channel Logout tokens. The token service
+// implements it with the published RS256 signing key and typ "logout+jwt".
+type LogoutTokenIssuer interface {
+	IssueLogoutToken(ctx context.Context, p LogoutTokenParams) (string, error)
+}
