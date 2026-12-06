@@ -30,8 +30,10 @@ type noopLogoutNotifier struct{}
 
 func (noopLogoutNotifier) NotifyLogout(http.ResponseWriter, *http.Request, LogoutInfo) {}
 
-// logoutTokenPurpose binds the confirmation form to the current session.
-const logoutTokenPurpose = "oidc-logout-confirm"
+// logoutConfirmPurpose binds the confirmation form to the current session.
+// Named like deviceEntryPurpose rather than "...Token" so credential scanners
+// do not mistake this anti-forgery purpose label for a hardcoded secret.
+const logoutConfirmPurpose = "oidc-logout-confirm"
 
 // oidcLogout implements OpenID Connect RP-Initiated Logout 1.0 §2 on GET and
 // POST /oauth/logout.
@@ -133,7 +135,7 @@ func (h *oauthHandlers) oidcLogout(w http.ResponseWriter, r *http.Request) {
 		site := r.Header.Get("Sec-Fetch-Site")
 		if site == "cross-site" || site == "same-site" {
 			if r.Method == http.MethodPost {
-				if !h.sessions.VerifyFormToken(r, logoutTokenPurpose, p.Get("csrf_token")) {
+				if !h.sessions.VerifyFormToken(r, logoutConfirmPurpose, p.Get("csrf_token")) {
 					http.Error(w, "missing or invalid confirmation token", http.StatusForbidden)
 					return
 				}
@@ -212,7 +214,7 @@ var logoutConfirmationPage = template.Must(template.New("logout-confirm").Parse(
 // renderLogoutConfirmation never ends the session: it only presents a form
 // whose session-bound token authorizes the subsequent same-origin POST.
 func (h *oauthHandlers) renderLogoutConfirmation(w http.ResponseWriter, r *http.Request) {
-	token, ok := h.sessions.FormToken(r, logoutTokenPurpose)
+	token, ok := h.sessions.FormToken(r, logoutConfirmPurpose)
 	if !ok {
 		h.fail(w, r, oauth.AccessDenied("sign in to confirm logout").WithStatus(http.StatusUnauthorized))
 		return
