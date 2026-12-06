@@ -244,6 +244,7 @@ func Run(ctx context.Context, opts Options) error {
 		Sessions:    sessions,
 		Issuer:      cfg.Issuer,
 		Tokens:      tokens,
+		Clients:     st.Clients(),
 		Logger:      log,
 		// DPoP replay state lives in the primary database when storage is
 		// persistent (see replay above); server nonces are stateless.
