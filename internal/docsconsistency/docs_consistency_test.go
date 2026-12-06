@@ -1,0 +1,124 @@
+// Package docsconsistency guards the documentation claims that were reverted
+// by the bad conflict resolution in PR #55 (ee188b6). CI runs no documentation
+// checks, so a stale docs edit can silently contradict the code again; these
+// tests tie the four affected files to the source facts they describe.
+package docsconsistency_test
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func repoFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
+}
+
+func requireContains(t *testing.T, name, text string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if !strings.Contains(text, fragment) {
+			t.Errorf("%s must mention %q", name, fragment)
+		}
+	}
+}
+
+func requireNotContains(t *testing.T, name, text string, fragments ...string) {
+	t.Helper()
+	for _, fragment := range fragments {
+		if strings.Contains(text, fragment) {
+			t.Errorf("%s must not contain %q", name, fragment)
+		}
+	}
+}
+
+// TestImplementedFeaturesDocumentedAsImplemented catches the regression where
+// extended-grants.md said JAR/RAR/client assertions were not implemented and
+// README dropped its JAR/RAR sentence, even though the implementations are
+// present in internal/authcode.
+func TestImplementedFeaturesDocumentedAsImplemented(t *testing.T) {
+	for _, source := range []string{
+		"internal/authcode/jar.go",
+		"internal/authcode/rar.go",
+		"internal/authcode/jwtbearer.go",
+		"internal/authcode/client_secret_jwt.go",
+	} {
+		info, err := os.Stat(filepath.Join("..", "..", source))
+		if err != nil {
+			t.Fatalf("implementation %s is missing: %v", source, err)
+		}
+		if info.IsDir() {
+			t.Fatalf("%s is a directory, not a source file", source)
+		}
+	}
+
+	extended := repoFile(t, "docs/extended-grants.md")
+	requireContains(t, "docs/extended-grants.md", extended,
+		"JAR (RFC 9101) and RAR (RFC 9396) are implemented",
+		"Client assertions (RFC 7523", "are implemented as well",
+		"Token exchange (RFC 8693) **is**")
+	requireNotContains(t, "docs/extended-grants.md", extended,
+		"JAR, RAR, client assertions (RFC 9101/9396/7523) are\n  not implemented")
+
+	readme := repoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"JAR (RFC 9101 request objects) and RAR (RFC 9396 `authorization_details`) are implemented",
+		"`jar.go`/`rar.go`")
+}
+
+// TestReadmeListsMountedRoutes catches README losing the handler entries that
+// server.go actually mounts.
+func TestReadmeListsMountedRoutes(t *testing.T) {
+	server := repoFile(t, "internal/server/server.go")
+	readme := repoFile(t, "README.md")
+	// Only the routes called out by the review are checked: they are mounted
+	// unconditionally or behind documented opt-in flags.
+	for _, route := range []string{
+		"/oauth/authorize", "/oauth/token", "/oauth/userinfo",
+		"/oauth/introspect", "/oauth/revoke", "/oauth/par",
+		"/oauth/logout", "/connect/register", "/connect/register/{id}",
+		"/healthz", "/health", "/metrics",
+	} {
+		if !strings.Contains(server, strings.TrimSuffix(route, "{id}")) &&
+			!strings.Contains(server, "/connect/register/") {
+			t.Fatalf("server.go no longer mounts %s; update this test", route)
+		}
+		requireContains(t, "README.md", readme, route)
+	}
+}
+
+// TestConformancePinClaimsMatchSources verifies that neither conformance.yaml
+// nor docs/sender-constrained.md misreports which contract pin CI uses.
+func TestConformancePinClaimsMatchSources(t *testing.T) {
+	contract := repoFile(t, "conformance-contract.yaml")
+	commitRe := regexp.MustCompile(`(?m)^commit:\s*([0-9a-f]{40})\s*$`)
+	match := commitRe.FindStringSubmatch(contract)
+	if match == nil {
+		t.Fatal("conformance-contract.yaml must pin a full 40-hex commit")
+	}
+	if !strings.HasPrefix(match[1], "22561c2") {
+		t.Fatalf("unexpected CI contract pin %s; update the docs and this test", match[1])
+	}
+
+	manifest := repoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"b7620924068f32c8800cb23c8d47b6c1b2b6c583", "22561c2")
+	requireNotContains(t, "conformance.yaml", manifest,
+		"also pinned in conformance-contract.yaml")
+
+	sender := repoFile(t, "docs/sender-constrained.md")
+	requireContains(t, "docs/sender-constrained.md", sender,
+		"Pinned contract: `22561c2`", "12 are `stable`",
+		"8 DPoP scenarios", "4 mTLS scenarios", "dpop.signature-verified",
+		"mtls.tls-client-auth-dn")
+	requireNotContains(t, "docs/sender-constrained.md", sender,
+		"Pinned contract: `b762092`", "mTLS transport missing",
+		"7\nDPoP scenarios")
+}
