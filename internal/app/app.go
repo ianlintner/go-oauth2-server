@@ -23,6 +23,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/jwt"
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/mtls"
+	"github.com/ianlintner/go-oauth2-server/internal/netutil"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
@@ -236,17 +237,33 @@ func Run(ctx context.Context, opts Options) error {
 	}); ok && cfg.StorageDSN != config.MemoryDSN {
 		replay = rs.ReplayStore(oauth.SystemClock{}, dpopReplayCapacity)
 	}
+	// The broadcaster's default client refuses loopback targets so a client
+	// registration cannot turn logout into an SSRF probe. Conformance seeds
+	// legitimately register the runner's loopback logout receiver, so only
+	// test mode gets a client that may dial it; production keeps the default.
+	var logoutHTTPClient *http.Client
+	if cfg.ConformanceMode {
+		logoutHTTPClient = &http.Client{
+			Timeout: time.Second,
+			Transport: &http.Transport{
+				DialContext: netutil.PublicDialContext(true),
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+
 	handler := observability.Trace(log, server.New(server.Deps{
-		Metrics:     metrics,
-		Ping:        st.Ping,
-		Conformance: cfg.ConformanceMode,
-		MTLSBaseURL: cfg.MTLSBaseURL,
-		Service:     svc,
-		Sessions:    sessions,
-		Issuer:      cfg.Issuer,
-		Tokens:      tokens,
-		Clients:     st.Clients(),
-		Logger:      log,
+		Metrics:          metrics,
+		Ping:             st.Ping,
+		Conformance:      cfg.ConformanceMode,
+		MTLSBaseURL:      cfg.MTLSBaseURL,
+		Service:          svc,
+		Sessions:         sessions,
+		Issuer:           cfg.Issuer,
+		Tokens:           tokens,
+		Clients:          st.Clients(),
+		LogoutHTTPClient: logoutHTTPClient,
+		Logger:           log,
 		// DPoP replay state lives in the primary database when storage is
 		// persistent (see replay above); server nonces are stateless.
 		DPoP:               dpop.NewVerifier(dpop.Config{Clock: oauth.SystemClock{}, Replay: replay}),
