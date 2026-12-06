@@ -229,7 +229,10 @@ silently removes the binding for that family. So:
 
 ## Conformance status
 
-Pinned contract: `b762092`. Of the 35 `sender-constrained` scenarios, 12
+Pinned contract: `22561c2` ([`conformance-contract.yaml`](../conformance-contract.yaml),
+the authoritative pin used by CI); [`conformance.yaml`](../conformance.yaml) still
+records `b762092` for the manifest's claimed profiles. Of the 35
+`sender-constrained` scenarios, 12
 are now `stable` in the contract (7 were stable when this slice landed). The 7
 DPoP scenarios below are exercised against this server in
 `scripts/conformance-run.sh`:
