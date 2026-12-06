@@ -175,14 +175,16 @@ Decisions (approved by the owner 2026-11-20):
    unset. An older build ignores the columns and cannot authenticate a
    `tls_client_auth` client (fail-closed).
 
-Conformance status: the pinned contract's runner implements `mtls-request` and
-`x5t-s256` and the seed schema accepts the `mtls` fields. When this server
-is started with the mTLS listener and `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`, the
-run also generates the contract's deterministic synthetic certificates and
-passes `--sut-config` (see the README's "RFC 8705 mTLS opt-in"); that only
-exercises whatever `sender-constrained.mtls.*` fixtures are `stable` in the
-pinned revision — most remain `draft` and are deferred, so no RFC 8705
-conformance claim is made. Primary evidence here is the Go tests in
+Conformance status: the authoritative pin (`22561c2`) implements `mtls-request`
+and `x5t-s256`, and the seed schema accepts the `mtls` fields. All four
+`sender-constrained.mtls.*` fixtures are `stable` at that pin —
+`cnf-x5t`, `discovery-cert-bound`, `resource-cert-must-match` and
+`tls-client-auth-dn`. When this server is started with the mTLS listener and
+`OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`, the run generates the contract's
+deterministic synthetic certificates and passes `--sut-config` (see the
+README's "RFC 8705 mTLS opt-in"); CI opts in, and all four stable fixtures are
+executed and pass. That is fixture-level evidence only: no broader RFC 8705
+compliance claim is made. Primary evidence here is the Go tests in
 `internal/mtls`, `internal/token`, `internal/server`, `internal/app`,
 `internal/config`, `internal/conformance` and the storage contract suite.
 
@@ -232,14 +234,21 @@ silently removes the binding for that family. So:
 Pinned contract: `22561c2` ([`conformance-contract.yaml`](../conformance-contract.yaml),
 the authoritative pin used by CI); [`conformance.yaml`](../conformance.yaml) still
 records `b762092` for the manifest's claimed profiles. Of the 35
-`sender-constrained` scenarios, 12
-are now `stable` in the contract (7 were stable when this slice landed). The 7
-DPoP scenarios below are exercised against this server in
-`scripts/conformance-run.sh`:
-`dpop.token-type-dpop`, `jti-required`, `jti-replay`, `htm-binding`,
-`htu-binding`, `typ-header`, `iat-stale` — all pass. The rest are `draft`
-(runner helpers, nonce mode, clock control, mTLS transport missing; the
-server side of nonces is implemented but the runner cannot yet drive it) and are
-reported as DEFER, not as passes. Nothing here asserts RFC 9449 compliance
-beyond those fixtures and the unit/handler tests in `internal/dpop` and
+`sender-constrained` scenarios, 12 are `stable` at `22561c2` (7 were stable when
+this slice landed). All 12 are exercised by `scripts/conformance-run.sh`, which
+CI runs with `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`; all pass, so none is deferred:
+
+- 8 DPoP scenarios: `dpop.token-type-dpop`, `dpop.jti-required`,
+  `dpop.jti-replay`, `dpop.htm-binding`, `dpop.htu-binding`, `dpop.typ-header`,
+  `dpop.iat-stale`, `dpop.signature-verified`.
+- 4 mTLS scenarios: `mtls.cnf-x5t`, `mtls.discovery-cert-bound`,
+  `mtls.resource-cert-must-match`, `mtls.tls-client-auth-dn` (the opt-in run
+  described above).
+
+The other 23 scenarios are `draft`; most are reported as DEFER (runner helpers,
+nonce mode, clock control and multi-instance/restart support are missing; the
+server side of nonces is implemented but the runner cannot yet drive it), and a
+few pass incidentally under the current runner — neither is a conformance
+claim. Nothing here asserts RFC 9449 or RFC 8705 compliance beyond those
+fixtures and the unit/handler tests in `internal/dpop`, `internal/mtls` and
 `internal/server`.
