@@ -120,3 +120,26 @@ func TestRegisterCannotGrantClientCredentials(t *testing.T) {
 	}, allowedScopes)
 	wantCode(t, err, oauth.CodeInvalidClientMetadata)
 }
+
+func TestRegisterClientSecretJWT(t *testing.T) {
+	e := newEnv(t)
+	resp, err := e.svc.Register(context.Background(), authcode.RegistrationRequest{
+		RedirectURIs:            []string{"https://client.example/dyn"},
+		ClientName:              "jwt-secret-dyn",
+		TokenEndpointAuthMethod: "client_secret_jwt",
+		Scope:                   "read",
+	}, allowedScopes)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if resp.TokenEndpointAuthMethod != "client_secret_jwt" || resp.ClientSecret == "" {
+		t.Fatalf("response = %+v", resp)
+	}
+	c, err := e.store.Clients().Get(context.Background(), resp.ClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AuthMethod != "client_secret_jwt" || c.ClientSecretJWT != resp.ClientSecret || c.SecretHash == "" {
+		t.Fatalf("stored client = %+v", c)
+	}
+}

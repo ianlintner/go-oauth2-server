@@ -2,6 +2,7 @@ package storagetest
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 )
 
 func sampleSession(id, username string) oauth.Session {
-	return oauth.Session{ID: id, Username: username, ExpiresAt: ref.Add(8 * time.Hour)}
+	return oauth.Session{ID: id, Username: username, PublicID: "public-" + id, ExpiresAt: ref.Add(8 * time.Hour)}
 }
 
 func testSessions(t *testing.T, f Factory) {
@@ -27,6 +28,32 @@ func testSessions(t *testing.T, f Factory) {
 		mustNoErr(t, err, "active at expiry")
 		if ok {
 			t.Fatal("session must not be active at its expiry")
+		}
+	})
+
+	t.Run("public sid and client ids round trip and are independent of the record id", func(t *testing.T) {
+		s := newStore(t, f)
+		sess := sampleSession("s1", "alice")
+		sess.PublicID = "public-sid-xyz"
+		mustNoErr(t, s.Sessions().Create(ctx, sess), "create")
+		got, err := s.Sessions().Get(ctx, "s1")
+		mustNoErr(t, err, "get")
+		if got.PublicID != sess.PublicID || got.ID != "s1" {
+			t.Fatalf("session = %+v, want public sid %q", got, sess.PublicID)
+		}
+		mustNoErr(t, s.Sessions().RecordClient(ctx, "s1", "client-a", ref), "record client-a")
+		mustNoErr(t, s.Sessions().RecordClient(ctx, "s1", "client-b", ref), "record client-b")
+		mustNoErr(t, s.Sessions().RecordClient(ctx, "s1", "client-a", ref.Add(time.Minute)), "record again")
+		got, err = s.Sessions().Get(ctx, "s1")
+		mustNoErr(t, err, "get after record")
+		if !equalStrings(got.ClientIDs, []string{"client-a", "client-b"}) {
+			t.Fatalf("client ids = %v, want [client-a client-b]", got.ClientIDs)
+		}
+		if _, err := s.Sessions().Get(ctx, "unknown"); !errors.Is(err, oauth.ErrNotFound) {
+			t.Fatalf("get unknown err = %v, want ErrNotFound", err)
+		}
+		if err := s.Sessions().RecordClient(ctx, "unknown", "client-a", ref); !errors.Is(err, oauth.ErrNotFound) {
+			t.Fatalf("record on unknown session err = %v, want ErrNotFound", err)
 		}
 	})
 

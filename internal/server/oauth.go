@@ -35,6 +35,9 @@ type oauthHandlers struct {
 	loginEnabled        bool
 	registrationScopes  []string
 	registrationEnabled bool
+	logoutEnabled       bool
+	clients             oauth.ClientRepository
+	logoutNotifier      LogoutNotifier
 	log                 *slog.Logger
 }
 
@@ -43,7 +46,21 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, log: lg}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg}
+	newBroadcaster := func() *LogoutBroadcaster {
+		return &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger, HTTPClient: d.LogoutHTTPClient}
+	}
+	if d.LogoutNotifier != nil {
+		h.logoutNotifier = d.LogoutNotifier
+	} else if h.logoutEnabled && d.Logger != nil {
+		h.logoutNotifier = newBroadcaster()
+	} else if h.logoutEnabled {
+		// With no configured logger, still notify: failures are silent but
+		// never block logout. Production supplies a logger.
+		h.logoutNotifier = newBroadcaster()
+	} else {
+		h.logoutNotifier = noopLogoutNotifier{}
+	}
 	if d.DPoP != nil {
 		h.nonces, h.nonceResources = d.DPoPNonces, d.DPoPNonces != nil && d.DPoPNonceResources
 	}
@@ -147,7 +164,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
+	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -223,12 +240,22 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
+	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.State, err)
 		return
 	}
 	h.redirect(w, req.RedirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
+}
+
+// withSessionID binds an authorization request to the browser login that
+// authorized it. Only the server-side record id is carried on the code: the
+// cookie secret and public sid are never placed in a redirect or token request.
+func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) authcode.AuthRequest {
+	if info, ok := h.sessions.Lookup(r); ok {
+		req.SessionID = info.RecordID
+	}
+	return req
 }
 
 // currentUser resolves the session cookie to a user. A missing, forged,
@@ -395,6 +422,14 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 	doc["id_token_signing_alg_values_supported"] = []string{"RS256"}
 	doc["scopes_supported"] = []string{"openid", "read"}
 	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce"}
+	if h.logoutEnabled {
+		doc["end_session_endpoint"] = strings.TrimRight(h.issuer, "/") + "/oauth/logout"
+		// OIDC Front-Channel Logout 1.0 §4 and Back-Channel Logout 1.0 §5.
+		doc["frontchannel_logout_supported"] = true
+		doc["frontchannel_logout_session_supported"] = true
+		doc["backchannel_logout_supported"] = true
+		doc["backchannel_logout_session_supported"] = true
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 
@@ -411,7 +446,7 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{authcode.GrantAuthorizationCode, authcode.GrantRefreshToken, authcode.GrantClientCredentials, authcode.GrantJWTBearer},
 		"code_challenge_methods_supported":               []string{oauth.MethodS256},
-		"token_endpoint_auth_methods_supported":          []string{authcode.MethodBasic, authcode.MethodPost, authcode.MethodPrivateKeyJWT, "none"},
+		"token_endpoint_auth_methods_supported":          []string{authcode.MethodBasic, authcode.MethodPost, authcode.MethodPrivateKeyJWT, authcode.MethodClientSecretJWT, "none"},
 		"introspection_endpoint_auth_methods_supported":  []string{authcode.MethodBasic, authcode.MethodPost},
 		"revocation_endpoint_auth_methods_supported":     []string{authcode.MethodBasic, authcode.MethodPost, "none"},
 		"authorization_response_iss_parameter_supported": true,

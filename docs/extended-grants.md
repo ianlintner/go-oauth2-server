@@ -94,8 +94,31 @@ it is RFC-safe. They are proposed here for owner review, not silently shipped.
    - RFC 7591 §2: unrecognized metadata members are **ignored**; understood but
      unsupported ones (`jwks`, `jwks_uri`, `software_statement`) fail with
      `invalid_client_metadata`.
-   RFC 7592 client management (read/update/delete) is **out of scope** — its
-   scenarios are draft.
+   RFC 7592 client configuration is implemented at
+   `/connect/register/{client_id}` when registration is enabled:
+   - registration returns `registration_access_token` (48 random bytes, hex)
+     and `registration_client_uri`; only the token's SHA-256 digest is stored,
+     so a database dump cannot be used to manage a client;
+   - `GET` returns the current metadata; `PUT` fully replaces it under the
+     registration validation rules (including OIDC logout metadata), refuses
+     a body `client_id` that differs from the path with `invalid_request`,
+     and **ignores** a body `client_secret` so it can never overwrite the
+     stored secret (matching the reference's self-service behaviour);
+   - `DELETE` returns 204 and removes the client and its token;
+   - every bad/missing/other-client token answers 401
+     `Bearer error="invalid_token"` after a constant-time digest comparison,
+     with no distinct response for an unknown or static client;
+   - RFC 7592 §3 responses echo the presented token and the management URI.
+     Because only a hash of `client_secret` is persisted, management responses
+     omit `client_secret` rather than inventing or rotating one (§3 permits
+     omission for this design).
+
+   `DELETE` revokes access and refresh tokens recorded against the deleted
+   client and marks its recorded grants revoked so late token inserts under
+   those grants are dead on arrival. It cannot retroactively revoke tokens
+   issued under a grant not represented in those tables, nor sessions and
+   approvals belonging to the deleted client; those are left for their normal
+   expiry/revocation paths.
 
 ## Spec deviations / out of scope
 
@@ -106,8 +129,14 @@ it is RFC-safe. They are proposed here for owner review, not silently shipped.
 - `reference-deviation` (`device.access-denied`): RFC 8628 §3.5 says a denied
   device code is a 400 `access_denied`. This server returns 400 (RFC wins over
   the Rust reference, which returns 403).
-- JAR, RAR, token exchange, client assertions (RFC 9101/9396/8693/7523) are
-  not implemented; their scenarios are draft and remain so.
+- JAR (RFC 9101) and RAR (RFC 9396) are implemented in
+  `internal/authcode` (`jar.go`, `rar.go`) and advertised in discovery via
+  `request_parameter_supported`, `request_object_signing_alg_values_supported`
+  and `authorization_details_types_supported`; their contract scenarios remain
+  `draft`. Client assertions (RFC 7523 `private_key_jwt` / `client_secret_jwt`)
+  are implemented as well — see [`client-auth-jwt.md`](client-auth-jwt.md) —
+  while their contract scenarios remain `draft`. Token exchange (RFC 8693) **is**
+  implemented — see [`token-exchange.md`](token-exchange.md).
 
 ## Known gaps for a production turn-on (not part of this card)
 

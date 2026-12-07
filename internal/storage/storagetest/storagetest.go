@@ -38,6 +38,7 @@ func Run(t *testing.T, f Factory) {
 		fn   func(*testing.T, Factory)
 	}{
 		{"Clients", testClients},
+		{"RFC7592Clients", testRFC7592Clients},
 		{"Users", testUsers},
 		{"JWTBearerState", testJWTBearer},
 		{"AuthCodes", testAuthCodes},
@@ -67,17 +68,26 @@ func newStore(t *testing.T, f Factory) oauth.Store {
 
 func sampleClient(id string) oauth.Client {
 	return oauth.Client{
-		ID:           id,
-		Name:         "Client " + id,
-		SecretHash:   "hash-" + id,
-		AuthMethod:   "client_secret_basic",
-		RedirectURIs: []string{"https://client.example/callback", "https://client.example/other"},
-		Scopes:       []string{"openid", "profile"},
-		GrantTypes:   []string{"authorization_code", "refresh_token"},
+		ID:         id,
+		Name:       "Client " + id,
+		SecretHash: "hash-" + id,
+		// Only client_secret_jwt clients carry the verifier key; the contract
+		// round trip proves it survives both SQLite and Postgres storage.
+		ClientSecretJWT: "shared-secret-" + id,
+		AuthMethod:      "client_secret_basic",
+		RedirectURIs:    []string{"https://client.example/callback", "https://client.example/other"},
+		Scopes:          []string{"openid", "profile"},
+		GrantTypes:      []string{"authorization_code", "refresh_token"},
 		// Non-empty so the contract proves the actor allow-list persists.
 		AllowedActors: []string{"actor-1", "actor-2"},
 		// Non-default so the contract proves the RFC 9101 flag persists.
 		RequireSignedRequestObject: true,
+		// Logout metadata must survive both adapters and keep URI order.
+		PostLogoutRedirectURIs:            []string{"https://client.example/logged-out", "http://127.0.0.1:8099/out"},
+		FrontchannelLogoutURI:             "https://client.example/fc",
+		FrontchannelLogoutSessionRequired: true,
+		BackchannelLogoutURI:              "http://127.0.0.1:8099/bc",
+		BackchannelLogoutSessionRequired:  true,
 	}
 }
 
@@ -232,6 +242,8 @@ func testClients(t *testing.T, f Factory) {
 func assertClient(t *testing.T, got, want oauth.Client) {
 	t.Helper()
 	if got.ID != want.ID || got.Name != want.Name || got.SecretHash != want.SecretHash ||
+		got.ClientSecretJWT != want.ClientSecretJWT ||
+		got.RegistrationTokenHash != want.RegistrationTokenHash ||
 		got.AuthMethod != want.AuthMethod || got.Public != want.Public ||
 		got.RequireSignedRequestObject != want.RequireSignedRequestObject ||
 		got.TLSClientAuthSubjectDN != want.TLSClientAuthSubjectDN ||
@@ -239,7 +251,12 @@ func assertClient(t *testing.T, got, want oauth.Client) {
 		!equalStrings(got.RedirectURIs, want.RedirectURIs) ||
 		!equalStrings(got.Scopes, want.Scopes) ||
 		!equalStrings(got.GrantTypes, want.GrantTypes) ||
-		!equalStrings(got.AllowedActors, want.AllowedActors) {
+		!equalStrings(got.AllowedActors, want.AllowedActors) ||
+		!equalStrings(got.PostLogoutRedirectURIs, want.PostLogoutRedirectURIs) ||
+		got.FrontchannelLogoutURI != want.FrontchannelLogoutURI ||
+		got.FrontchannelLogoutSessionRequired != want.FrontchannelLogoutSessionRequired ||
+		got.BackchannelLogoutURI != want.BackchannelLogoutURI ||
+		got.BackchannelLogoutSessionRequired != want.BackchannelLogoutSessionRequired {
 		t.Fatalf("client mismatch\n got: %+v\nwant: %+v", got, want)
 	}
 }

@@ -8,14 +8,18 @@ Go port of [`rust-oauth2-server`](https://github.com/ianlintner/rust-oauth2-serv
 
 - `internal/config` — validated configuration, fail-closed on missing/insecure values; secrets (`OAUTH2_SESSION_SECRET` and the signing key) stay out of logs, JSON and `%v`.
 - `internal/oauth` — typed OAuth error (one mapping point to status/headers/body), the injected `Clock`/`Random`/`Signer` ports, the `Store`/repository ports (clients, users, one-time authorization codes, refresh-token rotation families), plus PKCE (S256), exact redirect-URI matching (including the RFC 8252 loopback any-port rule, with one shared scheme allow-list applied at registration, seed load and match time: https, loopback http, or a dotted private-use scheme) and parameter parsing that rejects duplicates before any value is read (RFC 6749 §3.1).
-- `internal/authcode` — the authorization-code engine: authorization request validation, one-time code issuance, confidential (`client_secret_basic`/`client_secret_post`) and public client authentication, atomic single-use code redemption, PKCE verification, and a `client_credentials` grant only where a fixture needs a successful token response.
+- `internal/authcode` — the authorization-code engine: authorization request validation, one-time code issuance, confidential (`client_secret_basic`/`client_secret_post`) and public client authentication, atomic single-use code redemption, PKCE verification, and a `client_credentials` grant only where a fixture needs a successful token response. JAR (RFC 9101 request objects) and RAR (RFC 9396 `authorization_details`) are implemented in `jar.go`/`rar.go` and advertised in discovery. RFC 7523 JWT client authentication (`private_key_jwt`, `client_secret_jwt`), the JWT-bearer grant (`internal/authcode/jwtbearer.go`, accepted assertion algorithms RS256/ES256/PS256) and RFC 8693 token exchange are documented in [`docs/client-auth-jwt.md`](docs/client-auth-jwt.md) and [`docs/token-exchange.md`](docs/token-exchange.md).
 - `internal/session` — HMAC-signed resource-owner session cookie keyed by `OAUTH2_SESSION_SECRET`. The cookie names a server-side session record (a valid signature alone is not enough); a session ends on logout, on expiry (8 hours), or when the user's password hash changes. Deploying this version signs everyone out once, because the cookie format changed.
-- `internal/server` — `net/http` handlers for `/oauth/authorize`, `/oauth/token` and `/.well-known/oauth-authorization-server`, plus the test-mode `/auth/login` form, `/auth/consent` approval page and `POST /auth/logout` (conformance only). A code is issued only after an explicit stored approval of the client for the requested scope (or the approval page); the seed's `auto_approve_clients` become those rows, and a user with `scopes` can grant only those scopes (a user with none is unrestricted).
-- `internal/storage/sqlite` — `modernc.org/sqlite` adapter with embedded plain-SQL migrations. Stores only hashes of codes, tokens and passwords; single-use consumption and family revocation are atomic `UPDATE ... RETURNING` latches.
+- `internal/server` — `net/http` handlers for `/oauth/authorize`, `/oauth/token`, `/oauth/userinfo`, `/oauth/introspect`, `/oauth/revoke`, `/oauth/par`, RP-Initiated Logout at `/oauth/logout` (conformance mode with the resource-owner login and logout enabled), dynamic registration at `/connect/register` and `/connect/register/{id}` (when registration is enabled), `GET /healthz` (liveness), `GET /health` (readiness) and opt-in `/metrics`, the discovery documents (`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`, `/.well-known/jwks.json`), the conformance-only device endpoints, plus the test-mode `/auth/login` form, `/auth/consent` approval page and `POST /auth/logout` (conformance only). A code is issued only after an explicit stored approval of the client for the requested scope (or the approval page); the seed's `auto_approve_clients` become those rows, and a user with `scopes` can grant only those scopes (a user with none is unrestricted).
+- `internal/storage/sqlite` — `modernc.org/sqlite` adapter with embedded plain-SQL migrations. Stores only hashes of codes, tokens and passwords; `client_secret_jwt` clients additionally store their shared HMAC secret, as the key cannot be recovered from a hash (see [`docs/client-auth-jwt.md`](docs/client-auth-jwt.md)); single-use consumption and family revocation are atomic `UPDATE ... RETURNING` latches.
 - `internal/storage/postgres` — pgx/v5 PostgreSQL adapter, verified against the same storage contract suite with disposable schemas in CI.
 - `internal/storage/storagetest` — one reusable storage contract suite run against SQLite and PostgreSQL: single-use codes under concurrency, refresh replay, family revocation, transaction atomicity and cross-handle persistence.
 - `internal/secret` — argon2id (PHC) hashing for client secrets and user passwords.
 - `internal/conformance` — the shared contract's test-mode SUT seed: strict validation + transactional application, reachable only under `OAUTH2_CONFORMANCE_MODE=1`.
+
+## Signing algorithm
+
+Access tokens and ID tokens are signed RS256 only; JWKS advertises `RS256` and discovery lists `id_token_signing_alg_values_supported: ["RS256"]`. The signing key must carry an RSA modulus of at least 2048 bits; a smaller one is refused. RSA-3072+ is **not** the default yet: `internal/jwt` hardcodes `minRSABits = 2048`, and the ephemeral key a development/test run generates for the literal placeholder key is also 2048 bits (`rsaBits = 2048`). An operator-supplied 3072/4096-bit key is accepted as-is. Algorithm agility for server-issued tokens (RS384/PS256/PS384/ES384, then ML-DSA under RFC 9964 as `kty: AKP`) is future work and is not implemented; the only algorithm agility today is on *inbound* material — `private_key_jwt` accepts RS256/ES256/PS256, and DPoP proofs accept ES256/ES384/EdDSA.
 
 ## Endpoint access notes
 
@@ -29,7 +33,7 @@ Go port of [`rust-oauth2-server`](https://github.com/ianlintner/rust-oauth2-serv
 
 ## Conformance contract
 
-The shared contract repo `ianlintner/oauth2-conformance` is pinned by commit in [`conformance-contract.yaml`](conformance-contract.yaml); [`conformance.yaml`](conformance.yaml) records the currently claimed profiles. It is not vendored: CI checks the pinned commit out and runs its published runner.
+The shared contract repo `ianlintner/oauth2-conformance` is pinned by commit in [`conformance-contract.yaml`](conformance-contract.yaml); [`conformance.yaml`](conformance.yaml) records the currently claimed profiles (`core`, `token-lifecycle`, `oidc-basic`, `extended-grants`, `sender-constrained`) and its own `contract:` pin. The two pins are kept in sync by hand — this repository currently pins contract `22561c2` and the manifest is written against `b762092`, so treat `conformance-contract.yaml` as authoritative for what CI checks out. The contract is not vendored: CI checks the pinned commit out and runs its published runner.
 
 - [`scripts/contract-selftest.sh`](scripts/contract-selftest.sh) is an SUT-free self-test of the runner (known match exits 0, known mismatches exit 1).
 - [`scripts/conformance-run.sh`](scripts/conformance-run.sh) starts this server (or the Rust reference) in conformance mode and runs the profiles currently claimed in `conformance.yaml` plus supplementary scenarios in [`conformance/scenarios`](conformance/scenarios).
@@ -47,6 +51,13 @@ CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 script
 (The `CONFORMANCE_PROFILE` filter is optional and only narrows the run to one profile; without it all five profiles run in the usual order.) The runner script generates the pinned contract's deterministic synthetic certificates (`examples/mtls/generate.py`) into a scratch directory, starts the Go listener on a second kernel-assigned port, and passes `--sut-config` to the contract runner. Only the public CA from the pinned seed is used as the client trust anchor; private keys are generated mode `0600`, never printed, and removed with the scratch directory on exit. Set `OAUTH2_CONFORMANCE_MTLS_FIXTURE_DIR=/path/to/fixtures` to reuse an already generated set (the run fails closed if any certificate or key path is missing), `OAUTH2_CONFORMANCE_MTLS_PORT=PORT` to pin the TLS port, or `CONFORMANCE_PORT=PORT` for the plain HTTP listener. The opt-in requires `SUT=go`; the Rust reference has no mTLS listener. No cross-SUT RFC 8705 claim is made.
 
 ## Running
+
+Generate a signing key before the first run. The file must hold an RSA private key in PEM form (PKCS#1 or PKCS#8) with a modulus of at least 2048 bits; a development run without a real key can instead write the literal text `placeholder-key-material`, and the server then generates a throwaway 2048-bit key for that process only (production never invents a key):
+
+```sh
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /path/to/signing.key
+chmod 600 /path/to/signing.key
+```
 
 ```sh
 OAUTH2_ENVIRONMENT=development \
@@ -77,6 +88,15 @@ go vet ./...
 scripts/sut-smoke.sh             # black-box: startup, readiness, fail-closed config
 scripts/conformance-run.sh .contract  # core profile + supplementary scenarios (SUT=go|rust)
 CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract  # RFC 8705 mTLS fixtures (SUT=go)
+OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 scripts/conformance-run.sh .contract  # OIDC logout + RFC 7592 draft evidence (SUT=go)
 ```
+
+The logout opt-in merges the pinned contract's `examples/seed-logout.yaml` into
+the single seed document this SUT loads, enables dynamic registration, and
+points the runner's loopback logout receiver at `127.0.0.1:8099`. All logout and
+registration scenarios in the pinned contract are still `draft`; the run is
+evidence for the contract lane, not a conformance claim. Set
+`OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR` to an existing directory to keep the
+runner's per-profile JSON reports.
 
 CI additionally runs staticcheck and govulncheck (both version-pinned) inside the single `verify` check, which also runs the contract self-test and the SUT smoke test.

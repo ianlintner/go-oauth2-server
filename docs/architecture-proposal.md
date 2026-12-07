@@ -1,12 +1,12 @@
 # Go OAuth2 server — architecture proposal
 
-Status: approved 2026-10-11 (owner), not implemented. Reference: `ianlintner/rust-oauth2-server` on `main` (inventoried at `f6206d8`). Sibling ports: `ianlintner/python-oauth2-server`, `ianlintner/typescript-oauth2-server`. Contract: `ianlintner/oauth2-conformance`. The Rust server is the behavioral reference, not proof that every advertised extension is conformant. Verify each item against current Rust tests, route behavior and RFC text before marking it supported.
+Status: approved 2026-10-11 (owner); stages 1–5 are implemented (see `README.md` and the pinned `conformance.yaml` claims), stage 6 is in progress one wave at a time. Reference: `ianlintner/rust-oauth2-server` on `main` (inventoried at `f6206d8`). Sibling ports: `ianlintner/python-oauth2-server`, `ianlintner/typescript-oauth2-server`. Contract: `ianlintner/oauth2-conformance`. The Rust server is the behavioral reference, not proof that every advertised extension is conformant. Verify each item against current Rust tests, route behavior and RFC text before marking it supported.
 
 ## Goal and boundaries
 
 Build a Go authorization server that implements the same protocol behavior and security invariants as the Rust server in staged, testable slices. Keep endpoint names and wire behavior compatible where intentional; record explicit deviations and deferred features in a conformance matrix. Do not copy Rust's actor/concurrency machinery literally. No release or claim of spec compliance until a published fixture/test matrix passes for the implemented slice.
 
-Out of initial scope: UI parity, Kubernetes, Kafka/RabbitMQ, MongoDB, a distributed tracing backend, social-login providers, the Rust agent/A2A extensions, dynamic registration, PAR, device grant, DPoP and mTLS. These are later parity waves, not permanent exclusions; the architecture leaves explicit extension points without implementing them prematurely.
+Out of initial scope: UI parity, Kubernetes, Kafka/RabbitMQ, MongoDB, a distributed tracing backend, social-login providers, the Rust agent/A2A extensions. (Dynamic registration, PAR, device grant, DPoP and mTLS — deferred here for the first waves — have since landed as conformance-only or opt-in features; see `README.md`, `docs/extended-grants.md` and `docs/sender-constrained.md`.) These are later parity waves, not permanent exclusions; the architecture leaves explicit extension points without implementing them prematurely.
 
 ## Proposed stack
 

@@ -73,26 +73,41 @@ func (r *clientRepo) Create(ctx context.Context, c oauth.Client) error {
 	if c.TLSClientCertificateBoundAccessTokens {
 		certBound = 1
 	}
+	frontRequired := 0
+	if c.FrontchannelLogoutSessionRequired {
+		frontRequired = 1
+	}
+	backRequired := 0
+	if c.BackchannelLogoutSessionRequired {
+		backRequired = 1
+	}
+	if err := jwtassert.ValidateClientRegistration(c); err != nil {
+		return err
+	}
+	if err := oauth.ValidateLogoutMetadata(c); err != nil {
+		return err
+	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO clients (id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Name, c.SecretHash, c.AuthMethod, public,
+		`INSERT INTO clients (id, name, registration_token_hash, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Name, c.RegistrationTokenHash, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, public,
 		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
-		c.JWKS, c.JWKSURI, requireSigned, c.TLSClientAuthSubjectDN, certBound)
+		c.JWKS, c.JWKSURI, requireSigned, c.TLSClientAuthSubjectDN, certBound,
+		encodeList(c.PostLogoutRedirectURIs), c.FrontchannelLogoutURI, frontRequired, c.BackchannelLogoutURI, backRequired)
 	return createErr(err)
 }
 
 func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 	var (
-		c                                oauth.Client
-		public, requireSigned, certBound int
-		redirects, scopes, grants        string
-		resources, actors                string
+		c                                                             oauth.Client
+		public, requireSigned, certBound, frontRequired, backRequired int
+		redirects, scopes, grants                                     string
+		resources, actors, postLogouts                                string
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, secret_hash, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens
+		`SELECT id, name, registration_token_hash, secret_hash, client_secret_jwt, auth_method, public, redirect_uris, scopes, grant_types, resources, allowed_actors, jwks, jwks_uri, require_signed_request_object, tls_client_auth_subject_dn, tls_client_certificate_bound_access_tokens, post_logout_redirect_uris, frontchannel_logout_uri, frontchannel_logout_session_required, backchannel_logout_uri, backchannel_logout_session_required
 		 FROM clients WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.SecretHash, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound)
+		Scan(&c.ID, &c.Name, &c.RegistrationTokenHash, &c.SecretHash, &c.ClientSecretJWT, &c.AuthMethod, &public, &redirects, &scopes, &grants, &resources, &actors, &c.JWKS, &c.JWKSURI, &requireSigned, &c.TLSClientAuthSubjectDN, &certBound, &postLogouts, &c.FrontchannelLogoutURI, &frontRequired, &c.BackchannelLogoutURI, &backRequired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Client{}, oauth.ErrNotFound
 	}
@@ -102,6 +117,11 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 	c.Public = public == 1
 	c.RequireSignedRequestObject = requireSigned == 1
 	c.TLSClientCertificateBoundAccessTokens = certBound == 1
+	c.FrontchannelLogoutSessionRequired = frontRequired == 1
+	c.BackchannelLogoutSessionRequired = backRequired == 1
+	if c.PostLogoutRedirectURIs, err = decodeList(postLogouts); err != nil {
+		return oauth.Client{}, err
+	}
 	if c.RedirectURIs, err = decodeList(redirects); err != nil {
 		return oauth.Client{}, err
 	}
@@ -118,6 +138,53 @@ func (r *clientRepo) Get(ctx context.Context, id string) (oauth.Client, error) {
 		return oauth.Client{}, err
 	}
 	return c, nil
+}
+
+// Update replaces the mutable metadata of an existing client. The id and the
+// registration token digest are deliberately excluded.
+func (r *clientRepo) Update(ctx context.Context, c oauth.Client) error {
+	if err := jwtassert.ValidateClientRegistration(c); err != nil {
+		return err
+	}
+	if err := oauth.ValidateLogoutMetadata(c); err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE clients SET name = ?, secret_hash = ?, client_secret_jwt = ?, auth_method = ?, public = ?,
+		 redirect_uris = ?, scopes = ?, grant_types = ?, resources = ?, allowed_actors = ?, jwks = ?, jwks_uri = ?,
+		 require_signed_request_object = ?, tls_client_auth_subject_dn = ?, tls_client_certificate_bound_access_tokens = ?,
+		 post_logout_redirect_uris = ?, frontchannel_logout_uri = ?, frontchannel_logout_session_required = ?,
+		 backchannel_logout_uri = ?, backchannel_logout_session_required = ? WHERE id = ?`,
+		c.Name, c.SecretHash, c.ClientSecretJWT, c.AuthMethod, boolInt(c.Public),
+		encodeList(c.RedirectURIs), encodeList(c.Scopes), encodeList(c.GrantTypes), encodeList(c.Resources), encodeList(c.AllowedActors),
+		c.JWKS, c.JWKSURI, boolInt(c.RequireSignedRequestObject), c.TLSClientAuthSubjectDN,
+		boolInt(c.TLSClientCertificateBoundAccessTokens), encodeList(c.PostLogoutRedirectURIs),
+		c.FrontchannelLogoutURI, boolInt(c.FrontchannelLogoutSessionRequired),
+		c.BackchannelLogoutURI, boolInt(c.BackchannelLogoutSessionRequired), c.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return oauth.ErrNotFound
+	}
+	return nil
+}
+
+// Delete removes the client and its registration token digest. Idempotent.
+func (r *clientRepo) Delete(ctx context.Context, id string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM clients WHERE id = ?`, id)
+	return err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // --- users ---
@@ -165,9 +232,53 @@ type sessionRepo struct{ db execer }
 
 func (r *sessionRepo) Create(ctx context.Context, s oauth.Session) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, username, expires_at) VALUES (?, ?, ?)`,
-		s.ID, s.Username, nanos(s.ExpiresAt))
+		`INSERT INTO sessions (id, public_sid, username, expires_at) VALUES (?, ?, ?, ?)`,
+		s.ID, s.PublicID, s.Username, nanos(s.ExpiresAt))
 	return createErr(err)
+}
+
+func (r *sessionRepo) Get(ctx context.Context, id string) (oauth.Session, error) {
+	var s oauth.Session
+	var expires int64
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, public_sid, username, expires_at FROM sessions WHERE id = ?`, id).
+		Scan(&s.ID, &s.PublicID, &s.Username, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return oauth.Session{}, oauth.ErrNotFound
+	}
+	if err != nil {
+		return oauth.Session{}, err
+	}
+	s.ExpiresAt = fromNanos(expires)
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT client_id FROM session_clients WHERE session_id = ? ORDER BY first_seen, client_id`, id)
+	if err != nil {
+		return oauth.Session{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var clientID string
+		if err := rows.Scan(&clientID); err != nil {
+			return oauth.Session{}, err
+		}
+		s.ClientIDs = append(s.ClientIDs, clientID)
+	}
+	return s, rows.Err()
+}
+
+func (r *sessionRepo) RecordClient(ctx context.Context, id, clientID string, at time.Time) error {
+	if clientID == "" {
+		return oauth.InvalidRequest("client id is required")
+	}
+	var one int
+	if err := r.db.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id = ?`, id).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return oauth.ErrNotFound
+		}
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO session_clients (session_id, client_id, first_seen) VALUES (?, ?, ?) ON CONFLICT (session_id, client_id) DO NOTHING`, id, clientID, nanos(at))
+	return err
 }
 
 func (r *sessionRepo) Active(ctx context.Context, id, username string, now time.Time) (bool, error) {
@@ -200,10 +311,10 @@ type authCodeRepo struct{ db execer }
 func (r *authCodeRepo) Create(ctx context.Context, c oauth.AuthorizationCode) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO auth_codes (code_hash, client_id, user_id, redirect_uri, scope,
-		                         code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                         code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.CodeHash, c.ClientID, c.UserID, c.RedirectURI, c.Scope,
-		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, c.Audience, c.GrantID, c.AuthorizationDetails, nanos(c.ExpiresAt))
+		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, c.Audience, c.GrantID, c.AuthorizationDetails, c.SessionID, nanos(c.ExpiresAt))
 	return createErr(err)
 }
 
@@ -219,10 +330,10 @@ func (r *authCodeRepo) Consume(ctx context.Context, codeHash string, now time.Ti
 		`UPDATE auth_codes SET consumed_at = ?
 		 WHERE code_hash = ? AND consumed_at IS NULL
 		 RETURNING code_hash, client_id, user_id, redirect_uri, scope,
-		           code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, expires_at`,
+		           code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, expires_at`,
 		nanos(now), codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
-			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &expires)
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AuthorizationCode{}, r.missOrConsumed(ctx, `SELECT 1 FROM auth_codes WHERE code_hash = ?`, codeHash)
 	}
@@ -242,10 +353,10 @@ func (r *authCodeRepo) GetByHash(ctx context.Context, codeHash string) (oauth.Au
 	)
 	err := r.db.QueryRowContext(ctx,
 		`SELECT code_hash, client_id, user_id, redirect_uri, scope,
-		        code_challenge, code_challenge_method, nonce, audience, grant_id, expires_at
+		        code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, expires_at
 		 FROM auth_codes WHERE code_hash = ?`, codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
-			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &expires)
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AuthorizationCode{}, oauth.ErrNotFound
 	}
@@ -582,6 +693,83 @@ func (r *accessTokenRepo) RevokeByGrant(ctx context.Context, grantID string, now
 		res, err := db.ExecContext(ctx,
 			`UPDATE access_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`,
 			nanos(now), grantID)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// RevokeByClient kills every refresh token of a client by revoking each of
+// its families, including tokens created later in those families.
+func (r *refreshRepo) RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT family_id FROM refresh_tokens WHERE client_id = ?`, clientID)
+	if err != nil {
+		return 0, err
+	}
+	var families []string
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		families = append(families, f)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, f := range families {
+		n, err := r.RevokeFamily(ctx, f, now)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// RevokeByClient revokes every access token already issued to clientID and
+// marks its grants revoked so later tokens under those grants are dead on
+// arrival.
+func (r *accessTokenRepo) RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT grant_id FROM access_tokens WHERE client_id = ? AND grant_id <> ''`, clientID)
+	if err != nil {
+		return 0, err
+	}
+	var grants []string
+	for rows.Next() {
+		var g string
+		if err := rows.Scan(&g); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		grants = append(grants, g)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	var n int64
+	err = inTx(ctx, r.db, func(db execer) error {
+		for _, g := range grants {
+			if err := lockGrant(ctx, db, g); err != nil {
+				return err
+			}
+			if _, err := db.ExecContext(ctx,
+				`INSERT INTO revoked_grants (grant_id, revoked_at) VALUES (?, ?) ON CONFLICT (grant_id) DO NOTHING`,
+				g, nanos(now)); err != nil {
+				return err
+			}
+		}
+		res, err := db.ExecContext(ctx,
+			`UPDATE access_tokens SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL`,
+			nanos(now), clientID)
 		if err != nil {
 			return err
 		}

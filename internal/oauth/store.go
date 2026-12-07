@@ -23,7 +23,10 @@ var (
 // MethodPrivateKeyJWT is RFC 7523 §2.2 client authentication. It lives here
 // so registration validators in every layer can name it without importing
 // authcode or jwtassert.
-const MethodPrivateKeyJWT = "private_key_jwt"
+const (
+	MethodPrivateKeyJWT   = "private_key_jwt"
+	MethodClientSecretJWT = "client_secret_jwt"
+)
 
 // MethodTLSClientAuth is the RFC 8705 §2.1 PKI mutual-TLS client
 // authentication method: the client presents a certificate that chains to the
@@ -33,14 +36,24 @@ const MethodTLSClientAuth = "tls_client_auth"
 // Client is a registered OAuth client. SecretHash is a password hash, never a
 // plaintext secret; it is empty for public clients.
 type Client struct {
-	ID           string
-	Name         string
-	SecretHash   string
-	AuthMethod   string // none | client_secret_basic | client_secret_post
-	Public       bool
-	RedirectURIs []string
-	Scopes       []string
-	GrantTypes   []string
+	ID         string
+	Name       string
+	SecretHash string
+	// RegistrationTokenHash is the SHA-256 digest (hex) of the RFC 7592
+	// registration_access_token minted at dynamic registration. Empty for
+	// seeded/static clients: those are not manageable through RFC 7592.
+	RegistrationTokenHash string
+	// ClientSecretJWT is the raw secret used as the HMAC key to verify
+	// client_secret_jwt assertions (RFC 7523 §2.2). It is populated only for
+	// clients registered with that method, is never returned by an API, and is
+	// never accepted for client_secret_basic/post. Argon2id SecretHash remains
+	// the verifier for password-based methods.
+	ClientSecretJWT string
+	AuthMethod      string // none | client_secret_basic | client_secret_post | private_key_jwt | client_secret_jwt
+	Public          bool
+	RedirectURIs    []string
+	Scopes          []string
+	GrantTypes      []string
 	// Resources are the resource indicators (RFC 8707) the client may request
 	// as the audience of an access token. The issuer itself is always
 	// permitted and need not be listed.
@@ -67,6 +80,20 @@ type Client struct {
 	// tls_client_certificate_bound_access_tokens metadata: access tokens
 	// issued to this client carry cnf.x5t#S256 of its client certificate.
 	TLSClientCertificateBoundAccessTokens bool
+	// PostLogoutRedirectURIs is the OIDC RP-Initiated Logout §2
+	// post_logout_redirect_uris metadata: exact URIs an RP may ask to be
+	// redirected to after logout.
+	PostLogoutRedirectURIs []string
+	// FrontchannelLogoutURI and FrontchannelLogoutSessionRequired are the
+	// OIDC Front-Channel Logout §2 registration metadata. The latter asks the
+	// OP to include the public sid in the iframe URL.
+	FrontchannelLogoutURI             string
+	FrontchannelLogoutSessionRequired bool
+	// BackchannelLogoutURI and BackchannelLogoutSessionRequired are the OIDC
+	// Back-Channel Logout §2 registration metadata. The latter asks the OP to
+	// include the public sid in the logout token.
+	BackchannelLogoutURI             string
+	BackchannelLogoutSessionRequired bool
 }
 
 // AllowsActor reports whether clientID is registered as an allowed actor.
@@ -112,7 +139,10 @@ type AuthorizationCode struct {
 	// AuthorizationDetails is the validated RFC 9396 authorization_details
 	// JSON array the code was authorized for; "" when none was requested.
 	AuthorizationDetails string
-	ExpiresAt            time.Time
+	// SessionID binds the code to the login session that authorized it (the
+	// stored record id, not the cookie secret or the public sid).
+	SessionID string
+	ExpiresAt time.Time
 }
 
 // RefreshToken is one member of a rotation family. Only the token hash is
@@ -238,6 +268,11 @@ type ClientRepository interface {
 	Create(ctx context.Context, c Client) error
 	// Get returns ErrNotFound if absent.
 	Get(ctx context.Context, id string) (Client, error)
+	// Update replaces the mutable metadata of an existing client, leaving its
+	// id and registration token digest untouched. ErrNotFound if absent.
+	Update(ctx context.Context, c Client) error
+	// Delete removes a client and its registration token. It is idempotent.
+	Delete(ctx context.Context, id string) error
 }
 
 // UserRepository stores resource owners.
@@ -301,9 +336,14 @@ type JWTReplayRepository interface {
 
 // Session is a server-side record of one resource-owner login. ID is an opaque
 // identifier (the session package stores a hash of the value in the cookie).
+// PublicID is a separate, random public sid for OIDC logout; it is never the
+// cookie secret and is not derived from it. ClientIDs records which clients
+// received tokens under this session.
 type Session struct {
 	ID        string
+	PublicID  string
 	Username  string
+	ClientIDs []string
 	ExpiresAt time.Time
 }
 
@@ -312,6 +352,13 @@ type Session struct {
 type SessionRepository interface {
 	// Create returns ErrConflict if the ID exists.
 	Create(ctx context.Context, s Session) error
+	// Get returns the session record by its internal id, or ErrNotFound. The
+	// record includes the public sid and the clients that have received tokens.
+	Get(ctx context.Context, id string) (Session, error)
+	// RecordClient adds clientID to the session's set of clients that received
+	// tokens; repeated calls are idempotent. An unknown session returns
+	// ErrNotFound.
+	RecordClient(ctx context.Context, id, clientID string, at time.Time) error
 	// Active reports whether a session with this ID exists for username, has
 	// not expired at now and has not been revoked.
 	Active(ctx context.Context, id, username string, now time.Time) (bool, error)
@@ -354,6 +401,9 @@ type RefreshTokenRepository interface {
 	// were newly revoked. Revoking an unknown or already-revoked family is
 	// not an error.
 	RevokeFamily(ctx context.Context, familyID string, now time.Time) (int, error)
+	// RevokeByClient revokes every refresh token belonging to clientID and
+	// reports the number newly revoked. Unknown clients match nothing.
+	RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error)
 }
 
 // AccessTokenRepository stores issued access tokens for revocation and
@@ -371,6 +421,9 @@ type AccessTokenRepository interface {
 	// an unknown or already-revoked grant is not an error. An empty grantID
 	// matches nothing: "" marks unlinked legacy rows, never a wildcard.
 	RevokeByGrant(ctx context.Context, grantID string, now time.Time) (int, error)
+	// RevokeByClient revokes every access token issued to clientID and
+	// reports the number newly revoked. Unknown clients match nothing.
+	RevokeByClient(ctx context.Context, clientID string, now time.Time) (int, error)
 }
 
 // ApprovalRepository stores resource-owner approvals of clients.

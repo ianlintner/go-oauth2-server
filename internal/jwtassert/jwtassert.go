@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/ianlintner/go-oauth2-server/internal/netutil"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
@@ -93,8 +94,14 @@ func Verify(ctx context.Context, token string, source Source, algs []jose.Signat
 	if err != nil {
 		return Result{}, err
 	}
+	return validateClaims(res, now)
+}
+
+// validateClaims applies the RFC 7523 §2 required-claim and time policy to an
+// already signature-verified assertion. Both the JWKS and HMAC paths share it
+// so a client cannot get a weaker time check by choosing a different method.
+func validateClaims(res Result, now time.Time) (Result, error) {
 	claims := res.Claims
-	header := res.Header
 	for _, name := range []string{"iss", "sub", "aud", "exp", "iat", "jti"} {
 		if claims[name] == nil {
 			return Result{}, oauth.InvalidGrant(fmt.Sprintf("assertion validation failed: missing %s", name))
@@ -109,7 +116,7 @@ func Verify(ctx context.Context, token string, source Source, algs []jose.Signat
 	if nbf, ok := number(claims["nbf"]); ok && time.Unix(nbf, 0).After(now.Add(time.Minute)) {
 		return Result{}, oauth.InvalidGrant("assertion validation failed: nbf is in the future")
 	}
-	return Result{Claims: claims, Header: header}, nil
+	return res, nil
 }
 
 // VerifySignature checks a compact JWS against source and returns its JSON
@@ -290,10 +297,7 @@ func (c *Cache) dialContext() func(context.Context, string, string) (net.Conn, e
 }
 
 func (c *Cache) ipAllowed(ip net.IP) bool {
-	if c.allowLoopback && ip.IsLoopback() {
-		return true
-	}
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast()
+	return netutil.IPAllowed(ip, c.allowLoopback)
 }
 
 // Fetch returns a freshly validated JWKS, using cached entries until their

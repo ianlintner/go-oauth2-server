@@ -67,6 +67,12 @@ type Client struct {
 	// RFC 8705 registration metadata (contract section 7.6).
 	TLSClientAuthSubjectDN                string `yaml:"tls_client_auth_subject_dn"`
 	TLSClientCertificateBoundAccessTokens bool   `yaml:"tls_client_certificate_bound_access_tokens"`
+	// OIDC logout registration metadata (contract's examples/seed-logout.yaml).
+	PostLogoutRedirectURIs            []string `yaml:"post_logout_redirect_uris"`
+	FrontchannelLogoutURI             string   `yaml:"frontchannel_logout_uri"`
+	FrontchannelLogoutSessionRequired bool     `yaml:"frontchannel_logout_session_required"`
+	BackchannelLogoutURI              string   `yaml:"backchannel_logout_uri"`
+	BackchannelLogoutSessionRequired  bool     `yaml:"backchannel_logout_session_required"`
 }
 
 // User is a seeded resource owner.
@@ -226,12 +232,19 @@ func (c Client) validate() error {
 	}
 
 	switch c.TokenEndpointAuthMethod {
-	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodTLSClientAuth:
+	case "", "none", "client_secret_basic", "client_secret_post", oauth.MethodPrivateKeyJWT, oauth.MethodClientSecretJWT, oauth.MethodTLSClientAuth:
 	default:
-		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt or tls_client_auth", c.TokenEndpointAuthMethod)
+		return fmt.Errorf("token_endpoint_auth_method %q is not none, client_secret_basic, client_secret_post, private_key_jwt, client_secret_jwt or tls_client_auth", c.TokenEndpointAuthMethod)
 	}
 	if c.TokenEndpointAuthMethod != oauth.MethodTLSClientAuth && (c.TLSClientAuthSubjectDN != "" || c.TLSClientCertificateBoundAccessTokens) {
 		return errors.New("tls_client_auth_subject_dn and tls_client_certificate_bound_access_tokens require token_endpoint_auth_method tls_client_auth")
+	}
+	if err := oauth.ValidateLogoutMetadata(oauth.Client{
+		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
+		FrontchannelLogoutURI:  c.FrontchannelLogoutURI, FrontchannelLogoutSessionRequired: c.FrontchannelLogoutSessionRequired,
+		BackchannelLogoutURI: c.BackchannelLogoutURI, BackchannelLogoutSessionRequired: c.BackchannelLogoutSessionRequired,
+	}); err != nil {
+		return fmt.Errorf("logout metadata: %w", err)
 	}
 
 	if c.Public {
@@ -272,12 +285,15 @@ func (c Client) validate() error {
 		}); err != nil {
 			return fmt.Errorf("private_key_jwt client metadata: %w", err)
 		}
-	case method == "client_secret_basic" || method == "client_secret_post":
+	case method == "client_secret_basic" || method == "client_secret_post" || method == oauth.MethodClientSecretJWT:
 		if c.ClientSecret == "" {
 			return fmt.Errorf("token_endpoint_auth_method %s requires client_secret", method)
 		}
+		if method == oauth.MethodClientSecretJWT && (len(c.JWKS) > 0 || c.JWKSURI != "") {
+			return fmt.Errorf("%s must not carry jwks or jwks_uri", method)
+		}
 	case c.ClientSecret != "":
-		return errors.New("client_secret requires token_endpoint_auth_method client_secret_basic or client_secret_post")
+		return errors.New("client_secret requires token_endpoint_auth_method client_secret_basic, client_secret_post or client_secret_jwt")
 	default:
 		return errors.New("a client with no client_secret must set public: true")
 	}
@@ -343,12 +359,22 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 			rec.JWKSURI = c.JWKSURI
 			rec.TLSClientAuthSubjectDN = c.TLSClientAuthSubjectDN
 			rec.TLSClientCertificateBoundAccessTokens = c.TLSClientCertificateBoundAccessTokens
+			rec.PostLogoutRedirectURIs = c.PostLogoutRedirectURIs
+			rec.FrontchannelLogoutURI = c.FrontchannelLogoutURI
+			rec.FrontchannelLogoutSessionRequired = c.FrontchannelLogoutSessionRequired
+			rec.BackchannelLogoutURI = c.BackchannelLogoutURI
+			rec.BackchannelLogoutSessionRequired = c.BackchannelLogoutSessionRequired
 			if c.ClientSecret != "" {
 				h, err := secret.Hash(rnd, c.ClientSecret)
 				if err != nil {
 					return fmt.Errorf("hash secret of client %q: %w", c.ClientID, err)
 				}
 				rec.SecretHash = h
+				// client_secret_jwt signs with the issued secret itself; the
+				// argon2id hash is one-way and cannot key the HMAC.
+				if rec.AuthMethod == oauth.MethodClientSecretJWT {
+					rec.ClientSecretJWT = c.ClientSecret
+				}
 			}
 			if err := tx.Clients().Create(ctx, rec); err != nil {
 				return fmt.Errorf("seed client %q: %w", c.ClientID, err)

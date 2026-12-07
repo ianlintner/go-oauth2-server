@@ -37,6 +37,17 @@ func (c *clock) Advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+type failingRandom struct {
+	fail bool
+}
+
+func (r *failingRandom) Bytes(n int) ([]byte, error) {
+	if r.fail {
+		return nil, errors.New("random source unavailable")
+	}
+	return (oauth.CryptoRandom{}).Bytes(n)
+}
+
 type env struct {
 	svc   *authcode.Service
 	store oauth.Store
@@ -350,6 +361,46 @@ func TestPublicClientRedeemsWithPKCEAlone(t *testing.T) {
 	tok, err := e.token("", codeParams(t, c, "client_id", "client-public"))
 	if err != nil || tok.AccessToken == "" {
 		t.Fatalf("tok = %+v, err = %v", tok, err)
+	}
+}
+
+func TestFailedCodeIssuanceDoesNotRecordSessionClient(t *testing.T) {
+	rnd := &failingRandom{}
+	e := newEnvWith(t, func(c *authcode.Config) { c.Random = rnd })
+	ctx := context.Background()
+	sessionID := "session-1"
+	if err := e.store.Sessions().Create(ctx, oauth.Session{
+		ID: sessionID, PublicID: "public-sid", Username: "alice", ExpiresAt: e.clock.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := params(t, "response_type", "code", "client_id", "client-a", "redirect_uri", callback,
+		"code_challenge", challenge, "code_challenge_method", "S256")
+	client, err := e.store.Clients().Get(ctx, "client-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := e.svc.ValidateRequest(client, callback, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SessionID = sessionID
+	code, err := e.svc.IssueCode(ctx, req, e.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rnd.fail = true
+	if _, err := e.token(basic("client-a", "test-only-secret"), codeParams(t, code)); err == nil {
+		t.Fatal("redemption succeeded with an unavailable random source")
+	}
+	stored, err := e.store.Sessions().Get(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.ClientIDs) != 0 {
+		t.Fatalf("failed redemption recorded clients = %v", stored.ClientIDs)
 	}
 }
 
