@@ -106,3 +106,10 @@ jobs:
         env:
           OAUTH2_CONFORMANCE_MTLS_FIXTURES: "1"
         run: scripts/conformance-run.sh .contract
+
+      # G-06 ticket 1: a separate run for the ratcheted operations slice. It
+      # owns --sut-config and therefore cannot ride with the mTLS/logout runs.
+      - name: Run ratcheted operations slice (health/ready)
+        env:
+          CONFORMANCE_PROFILE: operations
+        run: CONFORMANCE_PROFILE=operations scripts/conformance-run.sh .contract

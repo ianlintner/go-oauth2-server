@@ -20,6 +20,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/config"
 	"github.com/ianlintner/go-oauth2-server/internal/conformance"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
+	"github.com/ianlintner/go-oauth2-server/internal/health"
 	"github.com/ianlintner/go-oauth2-server/internal/jwt"
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/mtls"
@@ -102,6 +103,7 @@ func Run(ctx context.Context, opts Options) error {
 	defer func() { _ = st.Close() }()
 
 	var seedClientCA []byte
+	var conformanceDetail *health.ConformanceDetail
 	if cfg.ConformanceMode {
 		seed, err := conformance.LoadSeed(cfg.ConformanceSeed)
 		if err != nil {
@@ -121,6 +123,13 @@ func Run(ctx context.Context, opts Options) error {
 			closeListener()
 			return fmt.Errorf("apply conformance seed: %w", err)
 		}
+		// The counters and public key identifiers come from the applied seed
+		// and the signing key set. No secret is ever placed in this struct.
+		conformanceDetail = &health.ConformanceDetail{
+			SeedApplied: true,
+			Clients:     len(seed.Clients),
+			Users:       len(seed.Users),
+		}
 		log.Warn("conformance mode enabled: seeded test credentials are active; never use in production")
 	}
 
@@ -132,6 +141,13 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		closeListener()
 		return fmt.Errorf("signing keys: %w", err)
+	}
+	if conformanceDetail != nil {
+		for _, key := range ks.JWKS().Keys {
+			if key.KeyID != "" {
+				conformanceDetail.SigningKeyIDs = append(conformanceDetail.SigningKeyIDs, key.KeyID)
+			}
+		}
 	}
 	signer := jwt.NewSigner(ks, jwt.WithType(token.AccessTokenType))
 	verifier := jwt.NewVerifier(ks, jwt.WithRequiredType(token.AccessTokenType))
@@ -253,17 +269,18 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	handler := observability.Trace(log, server.New(server.Deps{
-		Metrics:          metrics,
-		Ping:             st.Ping,
-		Conformance:      cfg.ConformanceMode,
-		MTLSBaseURL:      cfg.MTLSBaseURL,
-		Service:          svc,
-		Sessions:         sessions,
-		Issuer:           cfg.Issuer,
-		Tokens:           tokens,
-		Clients:          st.Clients(),
-		LogoutHTTPClient: logoutHTTPClient,
-		Logger:           log,
+		Metrics:           metrics,
+		Ping:              st.Ping,
+		Conformance:       cfg.ConformanceMode,
+		ConformanceDetail: conformanceDetail,
+		MTLSBaseURL:       cfg.MTLSBaseURL,
+		Service:           svc,
+		Sessions:          sessions,
+		Issuer:            cfg.Issuer,
+		Tokens:            tokens,
+		Clients:           st.Clients(),
+		LogoutHTTPClient:  logoutHTTPClient,
+		Logger:            log,
 		// DPoP replay state lives in the primary database when storage is
 		// persistent (see replay above); server nonces are stateless.
 		DPoP:               dpop.NewVerifier(dpop.Config{Clock: oauth.SystemClock{}, Replay: replay}),
