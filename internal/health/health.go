@@ -1,63 +1,86 @@
-// Package health serves the liveness/readiness probe used by CI and operators.
-//
-// It intentionally exposes no OAuth protocol behavior: the bootstrap server
-// boots and reports health, but every grant endpoint is still absent.
+// Package health serves the unauthenticated liveness and readiness probes
+// specified by the operations profile. Liveness never consults storage;
+// readiness reports the storage ping and, only in conformance mode, non-secret
+// test fixture detail.
 package health
 
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
+	"time"
 )
 
-// Handler answers health probes. It is an http.Handler so it composes into the
-// server mux without a framework.
-type Handler struct{}
+const serviceName = "go-oauth2-server"
 
-// NewHandler returns the health handler.
-func NewHandler() *Handler {
-	return &Handler{}
+// ConformanceDetail is non-secret test fixture metadata exposed on /ready only
+// when the server runs in conformance mode. It deliberately excludes every
+// secret, including client secrets and private signing keys.
+type ConformanceDetail struct {
+	SeedApplied   bool     `json:"seed_applied"`
+	Clients       int      `json:"clients"`
+	Users         int      `json:"users"`
+	SigningKeyIDs []string `json:"signing_key_ids"`
 }
 
-// ServeHTTP reports a fixed "ok" payload. Only GET is accepted so that a
-// misconfigured probe (or an accidental write) is visible as 405 rather than
-// silently treated as healthy.
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-}
-
-// NewReadyHandler returns the readiness handler: 200 only while ping succeeds,
-// 503 otherwise. The failure body is generic on purpose; the dependency error
-// stays in logs. When conformance is true the body also advertises test mode,
-// which the contract's SUT interface lets the runner observe; with it false no
-// test-mode detail is exposed.
-func NewReadyHandler(ping func(context.Context) error, conformance bool) http.Handler {
+// NewHandler serves liveness on both /health and /healthz. It takes no
+// dependencies and never touches storage, so a storage outage cannot make a
+// live process look dead.
+func NewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		if err := ping(r.Context()); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
-			return
-		}
-		body := map[string]any{"status": "ok"}
-		if conformance {
-			body["conformance"] = true
-		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(body)
+		writeJSON(w, http.StatusOK, struct {
+			Status    string `json:"status"`
+			Service   string `json:"service"`
+			Timestamp string `json:"timestamp"`
+		}{
+			Status:    "ok",
+			Service:   serviceName,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+		})
 	})
+}
+
+// NewReadyHandler serves readiness on /ready. A nil detail means normal mode;
+// no test detail is emitted. The ping error is logged server-side but never
+// included in the response body.
+func NewReadyHandler(ping func(context.Context) error, detail *ConformanceDetail) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+			return
+		}
+		response := struct {
+			Status      string             `json:"status"`
+			Checks      map[string]string  `json:"checks"`
+			Conformance *ConformanceDetail `json:"conformance,omitempty"`
+		}{
+			Checks:      map[string]string{"database": "unavailable"},
+			Conformance: nil,
+		}
+		if err := ping(r.Context()); err != nil {
+			log.Printf("health: readiness check failed: %v", err)
+			response.Status = "unavailable"
+			writeJSON(w, http.StatusServiceUnavailable, response)
+			return
+		}
+		response.Status = "ready"
+		response.Checks["database"] = "ok"
+		response.Conformance = detail
+		writeJSON(w, http.StatusOK, response)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		log.Printf("health: write response: %v", err)
+	}
 }

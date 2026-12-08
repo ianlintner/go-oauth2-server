@@ -1,0 +1,11 @@
+# G-06 operations profile ratchet (ticket 1/6).
+# One contract scenario path per line, relative to scenarios/. Operations mode
+# copies ONLY these files into the runner's scenario tree, so newly added or
+# draft scenarios cannot turn this ratchet red before their implementation
+# tickets land. A missing listed file fails the run closed.
+# Ticket 6 deletes this ratchet when the operations profile is claimed in
+# conformance.yaml and every stable operations scenario is green.
+runtime/health-200-no-auth.yaml
+runtime/ready-200-database-ok.yaml
+runtime/ready-conformance-detail.yaml
+runtime/ready-conformance-detail-no-secrets.yaml

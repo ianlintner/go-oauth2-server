@@ -79,7 +79,7 @@ wait_ready() {
       cat "$work/log" >&2
       exit 1
     fi
-    if curl -fsS "http://127.0.0.1:$port/health" >"$work/health.json" 2>/dev/null; then return 0; fi
+    if curl -fsS "http://127.0.0.1:$port/ready" >"$work/ready.json" 2>/dev/null; then return 0; fi
     sleep 0.1
   done
   echo "FAIL: server never became ready; log:" >&2; cat "$work/log" >&2
@@ -90,8 +90,13 @@ echo "== normal start: ready, no test-mode surface =="
 OAUTH2_ADDR="127.0.0.1:$port" "$bin" >"$work/log" 2>&1 &
 pid=$!
 wait_ready
+curl -fsS "http://127.0.0.1:$port/health" >"$work/health.json"
 grep -q '"status":"ok"' "$work/health.json" || { echo "FAIL: /health body: $(cat "$work/health.json")" >&2; exit 1; }
-if grep -q conformance "$work/health.json"; then echo "FAIL: test-mode detail exposed in normal mode" >&2; exit 1; fi
+grep -q '"service":"go-oauth2-server"' "$work/health.json" || { echo "FAIL: /health lacks service" >&2; exit 1; }
+grep -q '"timestamp"' "$work/health.json" || { echo "FAIL: /health lacks timestamp" >&2; exit 1; }
+grep -q '"status":"ready"' "$work/ready.json" || { echo "FAIL: /ready body: $(cat "$work/ready.json")" >&2; exit 1; }
+grep -q '"database":"ok"' "$work/ready.json" || { echo "FAIL: /ready database check" >&2; exit 1; }
+if grep -q conformance "$work/health.json" "$work/ready.json"; then echo "FAIL: test-mode detail exposed in normal mode" >&2; exit 1; fi
 code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$port/oauth/token")"
 if [ "$code" != 400 ]; then
   echo "FAIL: POST /oauth/token without a body answered $code, want 400 invalid_request" >&2
@@ -111,7 +116,8 @@ echo "== conformance mode: seed applied before ready =="
 OAUTH2_ADDR="127.0.0.1:$port" OAUTH2_CONFORMANCE_MODE=1 OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" "$bin" >"$work/log" 2>&1 &
 pid=$!
 wait_ready
-grep -q '"conformance":true' "$work/health.json" || { echo "FAIL: /health body: $(cat "$work/health.json")" >&2; exit 1; }
+grep -q '"conformance":{"seed_applied":true' "$work/ready.json" || { echo "FAIL: /ready body: $(cat "$work/ready.json")" >&2; exit 1; }
+grep -q '"signing_key_ids":\["' "$work/ready.json" || { echo "FAIL: /ready lacks public signing key ids: $(cat "$work/ready.json")" >&2; exit 1; }
 if grep -q 'test-only-secret\|test-only-password' "$work/log"; then echo "FAIL: seeded credentials in logs" >&2; exit 1; fi
 kill -TERM "$pid"
 set +e
