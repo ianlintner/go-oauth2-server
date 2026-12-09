@@ -102,17 +102,31 @@ func New(d Deps) http.Handler {
 	if ping == nil {
 		ping = func(context.Context) error { return nil }
 	}
+	// A conformance-only fault switch wraps the readiness ping before any
+	// handler sees it. Normal mode never wraps or changes the store.
+	var fault *storageFault
+	if d.Conformance {
+		fault = &storageFault{}
+		ping = fault.wrapPing(ping)
+	}
 	detail := d.ConformanceDetail
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.NewHandler())
 	mux.Handle("GET /health", health.NewHandler())
 	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))
+	// Event ingest has no Go implementation; report the truthful disabled
+	// shape (Rust reference: {"enabled":false,"plugins":[]}). Unauthenticated:
+	// this is an operational probe, not a data surface.
+	mux.HandleFunc("GET /events/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "plugins": []string{}})
+	})
 	if d.Metrics != nil {
 		mux.Handle("GET /metrics", d.Metrics.Handler())
 	}
 
 	if d.Conformance {
 		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL))
+		mux.HandleFunc("POST /conformance/storage-fault", storageFaultHandler(fault))
 	}
 
 	if d.Service != nil && d.Sessions != nil {

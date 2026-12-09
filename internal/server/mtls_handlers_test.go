@@ -413,7 +413,7 @@ func TestConformanceCapabilities(t *testing.T) {
 		t.Fatalf("doc = %v", doc)
 	}
 	caps, _ := doc["capabilities"].([]any)
-	if len(caps) != 1 || caps[0] != "mtls" {
+	if len(caps) != 2 || caps[0] != "mtls" || caps[1] != "storage-fault" {
 		t.Fatalf("capabilities = %v", caps)
 	}
 	if m, _ := doc["mtls"].(map[string]any); m["base_url"] != "https://127.0.0.1:8443" {
@@ -422,7 +422,7 @@ func TestConformanceCapabilities(t *testing.T) {
 
 	off := newTokenEnv(t) // conformance mode, no mTLS listener
 	doc = jsonBody(t, off.get("/conformance/capabilities"))
-	if caps, _ := doc["capabilities"].([]any); len(caps) != 0 {
+	if caps, _ := doc["capabilities"].([]any); len(caps) != 1 || caps[0] != "storage-fault" {
 		t.Fatalf("capabilities without listener = %v", caps)
 	}
 	if _, ok := doc["mtls"]; ok {
