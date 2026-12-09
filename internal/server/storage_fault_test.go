@@ -14,8 +14,7 @@ import (
 // faultEnv is a conformance router with a real, healthy ping seam. Each test
 // builds its own router so the process-local fault cannot leak between tests.
 type faultEnv struct {
-	h      http.Handler
-	pinged *int
+	h http.Handler
 }
 
 func newFaultEnv(conformance, mtls bool) *faultEnv {
@@ -133,6 +132,10 @@ func TestStorageFaultRejectsBadInputWithoutChangingState(t *testing.T) {
 		{"null", `{"enabled":null}`, "application/json"},
 		{"array", `[]`, "application/json"},
 		{"extra keys", `{"enabled":true,"extra":1}`, "application/json"},
+		{"case-variant key", `{"ENABLED":true}`, "application/json"},
+		{"mixed-case key", `{"Enabled":true}`, "application/json"},
+		{"duplicate keys", `{"enabled":false,"enabled":true}`, "application/json"},
+		{"duplicate keys reversed", `{"enabled":true,"enabled":false}`, "application/json"},
 		{"trailing value", `{"enabled":true} {"enabled":false}`, "application/json"},
 		{"trailing junk", `{"enabled":true}x`, "application/json"},
 	} {

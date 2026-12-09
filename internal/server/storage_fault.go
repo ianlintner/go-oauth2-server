@@ -50,22 +50,69 @@ func storageFaultHandler(f *storageFault) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.DisallowUnknownFields()
-		var input struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if err := dec.Decode(&input); err != nil || input.Enabled == nil {
+		// Parse the outer object as raw tokens so keys are matched exactly and
+		// duplicate members are rejected: decoding into a struct would accept
+		// case-insensitive keys and silently last-win on duplicates (§7.9
+		// requires 400/no-state-change for anything but one boolean "enabled").
+		enabled, err := decodeStorageFaultBody(body)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 			return
 		}
-		// Reject trailing JSON values: the contract specifies one object.
-		var extra any
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
-			return
-		}
-		f.set(*input.Enabled)
-		writeJSON(w, http.StatusOK, map[string]bool{"enabled": *input.Enabled})
+		f.set(enabled)
+		writeJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
 	}
+}
+
+// decodeStorageFaultBody accepts exactly one JSON object with one member whose
+// key is the exact, case-sensitive string "enabled" and whose value is a JSON
+// boolean. Any other token shape, extra member, duplicate member or trailing
+// value is rejected.
+func decodeStorageFaultBody(body []byte) (bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		return false, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return false, errors.New("not an object")
+	}
+	if !dec.More() {
+		return false, errors.New("empty object")
+	}
+	tok, err = dec.Token()
+	if err != nil {
+		return false, err
+	}
+	key, ok := tok.(string)
+	if !ok || key != "enabled" {
+		return false, errors.New("unexpected key")
+	}
+	var value json.RawMessage
+	if err := dec.Decode(&value); err != nil {
+		return false, err
+	}
+	var enabled bool
+	if err := json.Unmarshal(value, &enabled); err != nil {
+		return false, err
+	}
+	// json.Unmarshal into bool rejects strings/numbers/null/objects/arrays, but
+	// guard the literal spelling too so only true/false tokens are accepted.
+	if string(value) != "true" && string(value) != "false" {
+		return false, errors.New("not a boolean literal")
+	}
+	if dec.More() {
+		return false, errors.New("extra member")
+	}
+	if tok, err = dec.Token(); err != nil {
+		return false, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '}' {
+		return false, errors.New("unterminated object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return false, errors.New("trailing value")
+	}
+	return enabled, nil
 }
