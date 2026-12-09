@@ -233,7 +233,7 @@ silently removes the binding for that family. So:
 
 Pinned contract: `22561c2` ([`conformance-contract.yaml`](../conformance-contract.yaml),
 the authoritative pin used by CI); [`conformance.yaml`](../conformance.yaml) still
-records `b762092` for the manifest's claimed profiles. Of the 35
+records the same `22561c2` pin for the manifest's claimed profiles. Of the 35
 `sender-constrained` scenarios, 12 are `stable` at `22561c2` (7 were stable when
 this slice landed). All 12 are exercised by `scripts/conformance-run.sh`, which
 CI runs with `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`; all pass, so none is deferred:

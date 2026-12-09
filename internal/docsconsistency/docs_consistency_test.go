@@ -84,7 +84,7 @@ func TestReadmeListsMountedRoutes(t *testing.T) {
 		"/oauth/authorize", "/oauth/token", "/oauth/userinfo",
 		"/oauth/introspect", "/oauth/revoke", "/oauth/par",
 		"/oauth/logout", "/connect/register", "/connect/register/{id}",
-		"/healthz", "/health", "/metrics",
+		"/healthz", "/health", "/ready", "/metrics",
 	} {
 		if !strings.Contains(server, strings.TrimSuffix(route, "{id}")) &&
 			!strings.Contains(server, "/connect/register/") {
@@ -109,9 +109,11 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 
 	manifest := repoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"b7620924068f32c8800cb23c8d47b6c1b2b6c583", "22561c2")
+		"22561c277a833b97d0e459e6e7c6ab13ce8ce0c0", "Both this manifest and conformance-contract.yaml")
 	requireNotContains(t, "conformance.yaml", manifest,
-		"also pinned in conformance-contract.yaml")
+		"also pinned in conformance-contract.yaml",
+		"b7620924068f32c8800cb23c8d47b6c1b2b6c583",
+	)
 
 	sender := repoFile(t, "docs/sender-constrained.md")
 	requireContains(t, "docs/sender-constrained.md", sender,

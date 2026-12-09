@@ -51,6 +51,7 @@ func TestREADMEClaimsImplementedExtensionsAndMountedRoutes(t *testing.T) {
 		"/connect/register/{id}",
 		"/healthz",
 		"/health",
+		"/ready",
 		"/metrics",
 	)
 	requireNotContains(t, "README.md", readme,
@@ -76,9 +77,11 @@ func TestConformanceManifestDoesNotMisstateThePin(t *testing.T) {
 
 	requireNotContains(t, "conformance.yaml", manifest,
 		"also pinned in conformance-contract.yaml",
+		"b7620924068f32c8800cb23c8d47b6c1b2b6c583",
+		"pins a newer revision",
 	)
 	requireContains(t, "conformance.yaml", manifest,
-		"conformance-contract.yaml pins a newer revision,\n# 22561c2, which is authoritative for what CI checks out",
+		"Both this manifest and conformance-contract.yaml name the same authoritative",
 	)
 
 	// The authoritative pin must really be the short SHA cited by the docs.
@@ -121,7 +124,7 @@ func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 
 func TestDocsClaimsMatchImplementation(t *testing.T) {
 	server := readRepoFile(t, "internal/server/server.go")
-	for _, route := range []string{"/oauth/logout", "/connect/register", "/healthz", "/health", "/metrics"} {
+	for _, route := range []string{"/oauth/logout", "/connect/register", "/healthz", "/health", "/ready", "/metrics"} {
 		if !strings.Contains(server, route) {
 			t.Errorf("server.go no longer mounts %s; README claim would be stale", route)
 		}

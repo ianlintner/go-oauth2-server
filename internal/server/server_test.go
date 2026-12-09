@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/ianlintner/go-oauth2-server/internal/health"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
 )
 
@@ -22,13 +24,37 @@ func TestRouterServesHealthz(t *testing.T) {
 	}
 
 	var body struct {
-		Status string `json:"status"`
+		Status    string `json:"status"`
+		Service   string `json:"service"`
+		Timestamp string `json:"timestamp"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("response is not valid JSON: %v", err)
 	}
-	if body.Status != "ok" {
-		t.Fatalf("status field = %q, want %q", body.Status, "ok")
+	if body.Status != "ok" || body.Service == "" || body.Timestamp == "" {
+		t.Fatalf("liveness body = %+v, want status/service/timestamp", body)
+	}
+}
+
+func TestRouterServesLivenessAndReadiness(t *testing.T) {
+	h := server.New(server.Deps{
+		Conformance: true,
+		ConformanceDetail: &health.ConformanceDetail{
+			SeedApplied: true, Clients: 1, Users: 1, SigningKeyIDs: []string{"kid-1"},
+		},
+	})
+	for _, path := range []string{"/health", "/healthz"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "conformance") {
+			t.Fatalf("GET %s = %d %s, want storage-free liveness", path, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ready"`) ||
+		!strings.Contains(rec.Body.String(), "signing_key_ids") {
+		t.Fatalf("GET /ready = %d %s, want readiness with conformance detail", rec.Code, rec.Body.String())
 	}
 }
 

@@ -143,18 +143,29 @@ func getJSON(t *testing.T, url string) (int, http.Header, map[string]any) {
 	return resp.StatusCode, resp.Header, body
 }
 
-func TestStartsAndServesHealth(t *testing.T) {
+func TestStartsAndServesLivenessAndReadiness(t *testing.T) {
 	env := devEnv(t)
 	r := boot(t, env)
 
-	for _, path := range []string{"/healthz", "/health"} {
+	for _, path := range []string{"/health", "/healthz"} {
 		code, _, body := getJSON(t, r.base+path)
-		if code != http.StatusOK || body["status"] != "ok" {
-			t.Fatalf("GET %s = %d %v, want 200 status ok", path, code, body)
+		if code != http.StatusOK || body["status"] != "ok" || body["service"] == "" || body["timestamp"] == nil {
+			t.Fatalf("GET %s = %d %v, want 200 liveness", path, code, body)
 		}
 		if _, leaked := body["conformance"]; leaked {
 			t.Fatalf("GET %s exposes test-mode detail with conformance mode off: %v", path, body)
 		}
+	}
+	code, _, body := getJSON(t, r.base+"/ready")
+	if code != http.StatusOK || body["status"] != "ready" {
+		t.Fatalf("GET /ready = %d %v, want 200 ready", code, body)
+	}
+	checks, ok := body["checks"].(map[string]any)
+	if !ok || checks["database"] != "ok" {
+		t.Fatalf("GET /ready checks = %v", body["checks"])
+	}
+	if _, leaked := body["conformance"]; leaked {
+		t.Fatalf("GET /ready exposes test-mode detail with conformance mode off: %v", body)
 	}
 }
 
@@ -188,10 +199,27 @@ func TestConformanceModeAppliesSeedBeforeReady(t *testing.T) {
 	writeSeed(t, env, seedBody)
 	r := boot(t, env)
 
-	code, _, body := getJSON(t, r.base+"/health")
-	if code != http.StatusOK || body["conformance"] != true {
-		t.Fatalf("/health = %d %v, want 200 with conformance true", code, body)
+	code, _, body := getJSON(t, r.base+"/ready")
+	if code != http.StatusOK || body["status"] != "ready" {
+		t.Fatalf("/ready = %d %v, want 200 ready", code, body)
 	}
+	detail, ok := body["conformance"].(map[string]any)
+	if !ok || detail["seed_applied"] != true || detail["clients"].(float64) < 1 ||
+		detail["users"].(float64) < 1 {
+		t.Fatalf("/ready conformance detail = %v", body["conformance"])
+	}
+	kids, ok := detail["signing_key_ids"].([]any)
+	if !ok || len(kids) == 0 {
+		t.Fatalf("/ready signing_key_ids = %v, want at least one public kid", detail["signing_key_ids"])
+	}
+	if strings.Contains(recBody(body), "test-only-secret") {
+		t.Fatalf("/ready leaked a client secret: %v", body)
+	}
+}
+
+func recBody(body map[string]any) string {
+	b, _ := json.Marshal(body)
+	return string(b)
 }
 
 func TestGracefulShutdown(t *testing.T) {

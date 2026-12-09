@@ -8,6 +8,11 @@
 #   CONFORMANCE_PROFILE=sender-constrained
 #     - optional: run just one profile (default: all five, in the order below)
 #
+#   CONFORMANCE_PROFILE=operations
+#     - run the G-06 ratcheted operations slice (the four health/ready
+#       scenarios). Refused with the mTLS and logout opt-ins because each owns
+#       the runner's single --sut-config.
+#
 #   SUT=go    (default) build and start this repository's server
 #   SUT=rust  start the Rust reference; RUST_SUT_BIN must name a prebuilt
 #             rust_oauth2_server binary (the Rust repo is never modified)
@@ -81,8 +86,17 @@ esac
 sut_config_flag=()
 mtls_env=()
 registration_env=()
+metrics_env=()
 mtls_fixture_dir=""
 mtls_port=""
+ops=0
+case "${CONFORMANCE_PROFILE:-}" in
+  operations) ops=1 ;;
+esac
+if [ "$ops" -eq 1 ] && { [ "${OAUTH2_CONFORMANCE_MTLS_FIXTURES:-0}" != 0 ] || [ "${OAUTH2_CONFORMANCE_LOGOUT_FIXTURES:-0}" != 0 ]; }; then
+  echo "operations cannot be combined with mTLS or logout opt-ins: --sut-config has one owner" >&2
+  exit 1
+fi
 logout=0
 case "${OAUTH2_CONFORMANCE_LOGOUT_FIXTURES:-0}" in
   0|"") logout=0 ;;
@@ -180,6 +194,17 @@ if [ "$logout" -eq 1 ]; then
   # the RFC 7592 scenarios run with the same flag a non-conformance SUT needs.
   registration_env=(OAUTH2_DYNAMIC_REGISTRATION=1)
 fi
+if [ "$ops" -eq 1 ]; then
+  [ "$sut" = go ] || { echo "operations requires SUT=go" >&2; exit 1; }
+  ops_config="$repo_root/conformance/sut-config.operations.yaml"
+  [ -f "$ops_config" ] || { echo "missing $ops_config" >&2; exit 1; }
+  sut_config_flag=(--sut-config "$ops_config")
+  metrics_env=(
+    OAUTH2_METRICS_ENABLED=true
+    OAUTH2_GOOGLE_CLIENT_ID=conformance-dummy-client
+    OAUTH2_GOOGLE_CLIENT_SECRET=conformance-dummy-secret
+  )
+fi
 issuer="$(sed -n 's/^issuer:[[:space:]]*//p' "$work/seed.yaml")"
 [ -n "$issuer" ] || { echo "seed.yaml has no issuer" >&2; exit 1; }
 if [ "$logout" -eq 1 ]; then
@@ -203,6 +228,7 @@ case "$sut" in
     OAUTH2_COOKIE_SECURE=false \
     OAUTH2_CONFORMANCE_MODE=1 \
     OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" \
+      "${metrics_env[@]}" \
       "${mtls_env[@]}" \
       "${registration_env[@]}" \
       "$work/oauth2-server" >"$work/server.log" 2>&1 &
@@ -234,7 +260,7 @@ for _ in $(seq 1 100); do
     cat "$work/server.log" >&2
     exit 1
   fi
-  if curl -fsS "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then ready=1; break; fi
+  if curl -fsS "http://127.0.0.1:${port}/ready" >/dev/null 2>&1; then ready=1; break; fi
   sleep 0.1
 done
 [ "$ready" -eq 1 ] || { echo "FAIL: server never became ready" >&2; cat "$work/server.log" >&2; exit 1; }
@@ -248,23 +274,40 @@ if [ "$mtls" -eq 1 ]; then
       exit 1
     fi
     # --cacert is the generated *public* CA; never print key material.
-    if curl -fsS --cacert "$mtls_fixture_dir/ca.pem" "https://127.0.0.1:${mtls_port}/health" >/dev/null 2>&1; then mtls_ready=1; break; fi
+    if curl -fsS --cacert "$mtls_fixture_dir/ca.pem" "https://127.0.0.1:${mtls_port}/ready" >/dev/null 2>&1; then mtls_ready=1; break; fi
     sleep 0.1
   done
   [ "$mtls_ready" -eq 1 ] || { echo "FAIL: mTLS listener never became ready" >&2; cat "$work/server.log" >&2; exit 1; }
   echo "mTLS listener ready at https://127.0.0.1:${mtls_port} (public CA from pinned seed)"
 fi
 
-# One scenario tree: the contract's plus the supplementary ones.
+# One scenario tree: the contract's plus this repo's supplementary ones.
 mkdir -p "$work/scenarios/local"
-cp -R "$contract_dir/scenarios/." "$work/scenarios/"
+if [ "$ops" -eq 1 ]; then
+  # Ratchet: copy ONLY the listed operations scenarios. Every listed file must
+  # exist, or the run fails closed rather than silently passing a smaller set.
+  ratchet="$repo_root/conformance/operations-ratchet.txt"
+  [ -f "$ratchet" ] || { echo "missing $ratchet" >&2; exit 1; }
+  mkdir -p "$work/scenarios/operations"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    src="$contract_dir/scenarios/operations/$line"
+    [ -f "$src" ] || { echo "ratcheted scenario missing from pinned contract: $line" >&2; exit 1; }
+    mkdir -p "$work/scenarios/operations/$(dirname "$line")"
+    cp "$src" "$work/scenarios/operations/$line"
+  done <"$ratchet"
+else
+  cp -R "$contract_dir/scenarios/." "$work/scenarios/"
+fi
 cp -R "$repo_root/conformance/scenarios/." "$work/scenarios/local/"
 
 profiles=(core token-lifecycle oidc-basic extended-grants sender-constrained)
-if [ -n "${CONFORMANCE_PROFILE:-}" ]; then
+if [ "$ops" -eq 1 ]; then
+  profiles=(operations)
+elif [ -n "${CONFORMANCE_PROFILE:-}" ]; then
   case "$CONFORMANCE_PROFILE" in
     core|token-lifecycle|oidc-basic|extended-grants|sender-constrained) profiles=("$CONFORMANCE_PROFILE") ;;
-    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]}" >&2; exit 1 ;;
+    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations)" >&2; exit 1 ;;
   esac
 fi
 

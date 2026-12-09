@@ -27,9 +27,11 @@ type Deps struct {
 	Metrics *observability.Metrics
 	// Ping reports whether the backing store is reachable; nil means always up.
 	Ping func(context.Context) error
-	// Conformance advertises test mode on /health (see internal/conformance)
-	// and enables the test-mode login form.
-	Conformance bool
+	// Conformance enables the test-mode login form. ConformanceDetail carries
+	// non-secret seed stats onto /ready only in that mode; nil means normal
+	// mode and no test detail is exposed anywhere.
+	Conformance       bool
+	ConformanceDetail *health.ConformanceDetail
 
 	// Service and Sessions enable the OAuth endpoints; both are required
 	// together. Issuer is the exact configured issuer identifier (RFC 9207
@@ -92,16 +94,19 @@ func NewRouter() http.Handler { return New(Deps{}) }
 // New returns the server's HTTP handler.
 //
 // It uses the standard library method/path ServeMux (Go 1.22+) rather than a
-// framework, keeping protocol behavior explicit and observable. GET /healthz is
-// liveness; GET /health is readiness and fails when the store is unreachable.
+// framework, keeping protocol behavior explicit and observable. GET /health
+// (and its /healthz alias) is liveness; GET /ready is readiness and fails when
+// the store is unreachable.
 func New(d Deps) http.Handler {
 	ping := d.Ping
 	if ping == nil {
 		ping = func(context.Context) error { return nil }
 	}
+	detail := d.ConformanceDetail
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", health.NewHandler())
-	mux.Handle("GET /health", health.NewReadyHandler(ping, d.Conformance))
+	mux.Handle("GET /health", health.NewHandler())
+	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))
 	if d.Metrics != nil {
 		mux.Handle("GET /metrics", d.Metrics.Handler())
 	}
