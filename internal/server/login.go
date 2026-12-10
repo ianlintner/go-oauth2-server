@@ -87,6 +87,9 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		h.renderLogin(w, http.StatusTooManyRequests, rq, "Too many attempts. Try again later.")
 		return
 	case errors.Is(err, authcode.ErrInvalidCredentials):
+		if h.metrics != nil {
+			h.metrics.RecordFailedAuthentication()
+		}
 		h.renderLogin(w, http.StatusForbidden, rq, "Invalid username or password.")
 		return
 	case err != nil:

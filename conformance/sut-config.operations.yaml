@@ -1,7 +1,8 @@
 # G-06 ticket 1: operations-profile harness config. The metric family names
-# are the decided Go names; tickets 3 and 4 add the samples and mock IdP
-# entries this config points at. Placeholder social-login credentials are set
-# by scripts/conformance-run.sh and are harmless until ticket 4 reads them.
+# are the decided Go names; ticket 3 added the aggregate samples and the
+# failed-authentication counter this config points at. Placeholder
+# social-login credentials are set by scripts/conformance-run.sh and are
+# harmless until ticket 5 reads them.
 metrics:
   requestsTotal: oauth2_server_requests_total
   requestsByStatusClass: oauth2_server_requests_by_class_total
