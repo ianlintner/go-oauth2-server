@@ -80,6 +80,12 @@ func TestSocialCallbackSuccessAndStateReplay(t *testing.T) {
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
 		t.Fatalf("success callback = %d loc %q body %s, want 302 /", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
+	// The default destination must be a real route: a redirect to a
+	// missing handler would strand the user on a 404.
+	landing := f.get(rec.Header().Get("Location"), "application/json", "")
+	if landing.Code != http.StatusOK {
+		t.Fatalf("post-login landing %q = %d, want 200", rec.Header().Get("Location"), landing.Code)
+	}
 	var found bool
 	for _, c := range rec.Result().Cookies() {
 		if strings.Contains(c.Name, "oauth2_session") {

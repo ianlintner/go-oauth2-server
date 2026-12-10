@@ -62,6 +62,6 @@ The state is single use: **every** callback clears it, including callbacks
 rejected by a later guard. A successful callback exchanges the code at the
 provider token endpoint, fetches userinfo, maps the identity to a local user
 named `<provider>:<sub>` (creating one when absent), establishes the regular
-login session and redirects to a validated same-origin path (default `/`,
-which is a real route). Upstream failures never expose provider URLs, tokens or
-bodies.
+login session and redirects to a validated same-origin path (default `/`, served
+by a minimal landing handler). Upstream failures never expose provider URLs,
+tokens or bodies.

@@ -123,6 +123,12 @@ func New(d Deps) http.Handler {
 	}
 	detail := d.ConformanceDetail
 	mux := http.NewServeMux()
+	// A successful social login with no return_to lands here (see
+	// social.SafeReturnTo). Without a handler the default destination would
+	// be a 404; keep this minimal and free of session details.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 	mux.Handle("GET /healthz", health.NewHandler())
 	mux.Handle("GET /health", health.NewHandler())
 	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))
