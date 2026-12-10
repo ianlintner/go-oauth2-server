@@ -286,6 +286,7 @@ func Run(ctx context.Context, opts Options) error {
 		SocialStateKey:    []byte(cfg.SessionSecret),
 		Users:             st.Users(),
 		SocialHTTPClient:  social.NewHTTPClient(5 * time.Second),
+		SocialReplay:      st.JWTReplays(),
 		Tokens:            tokens,
 		Clients:           st.Clients(),
 		LogoutHTTPClient:  logoutHTTPClient,

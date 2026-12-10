@@ -2,6 +2,7 @@ package social
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 )
 
 // hmacKey derives a purpose-separated key from the session secret so social
@@ -51,6 +54,10 @@ type Codec struct {
 	now      func() time.Time
 	mu       sync.Mutex
 	consumed map[string]int64
+	// Replay is the shared, database-backed replay store. When set it is the
+	// authority for single-use state, so the guarantee survives restarts and
+	// holds across replicas. Nil uses the in-process map (tests/in-memory).
+	Replay oauth.JWTReplayRepository
 }
 
 // NewCodec returns a Codec keyed by a purpose-derived HMAC of key.
@@ -140,13 +147,28 @@ func (c *Codec) Open(cookie string) (State, error) {
 
 // Consume marks a state as used. It is called on every callback that reaches
 // the state check, including ones rejected later, so a copied cookie cannot
-// be replayed.
+// be replayed. With a shared replay store configured, consumption is atomic
+// across processes; otherwise the in-process map is used.
 func (c *Codec) Consume(cookie string) error {
+	return c.ConsumeContext(context.Background(), cookie)
+}
+
+// ConsumeContext is Consume with the request context for the shared store.
+func (c *Codec) ConsumeContext(ctx context.Context, cookie string) error {
 	st, err := c.Open(cookie)
 	if err != nil {
 		return err
 	}
 	fingerprint := base64.RawURLEncoding.EncodeToString(sign(c.key, []byte(st.State)))
+	if c.Replay != nil {
+		if err := c.Replay.InsertIfAbsent(ctx, "social-login-state", fingerprint, c.now(), time.Unix(st.Expires, 0)); err != nil {
+			if errors.Is(err, oauth.ErrConflict) {
+				return ErrStateConsumed
+			}
+			return err
+		}
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().Unix()
@@ -168,20 +190,20 @@ func (c *Codec) Consume(cookie string) error {
 func SafeReturnTo(raw string) string {
 	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
 		strings.ContainsRune(raw, '\\') {
-		return "/profile"
+		return "/"
 	}
 	for _, r := range raw {
 		if r < 0x20 || r == 0x7f {
-			return "/profile"
+			return "/"
 		}
 	}
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "/%2f") || strings.HasPrefix(lower, "/%5c") ||
 		strings.Contains(lower, "/%2f") || strings.Contains(lower, "/%5c") {
-		return "/profile"
+		return "/"
 	}
 	if u, err := url.Parse(raw); err != nil || u.Scheme != "" || u.Host != "" || u.Fragment != "" {
-		return "/profile"
+		return "/"
 	}
 	return raw
 }

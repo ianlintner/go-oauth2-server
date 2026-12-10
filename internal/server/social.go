@@ -19,10 +19,16 @@ import (
 // socialStateTTL bounds how long an initiation round trip may take.
 const socialStateTTL = 5 * time.Minute
 
-// socialCookieName is the state cookie presented by the browser on callback.
-// It is deliberately the FIRST Set-Cookie on the login response so the
-// contract's cookie.first capture replays it.
-const socialCookieName = "oauth2_social_state"
+// socialStateCookieName is the state cookie presented by the browser on
+// callback. The __Host- prefix prevents a sibling subdomain from planting a
+// validly signed state (login CSRF), matching the session cookie's policy;
+// browsers reject that prefix over plain HTTP, so development uses the
+// unprefixed name. It is deliberately the FIRST Set-Cookie on the login
+// response so the contract's cookie.first capture replays it.
+const (
+	socialStateCookieSecure = "__Host-oauth2_social_state"
+	socialStateCookieDev    = "oauth2_social_state"
+)
 
 // socialHandlers holds the dependencies of the two social-login routes.
 type socialHandlers struct {
@@ -35,7 +41,7 @@ type socialHandlers struct {
 }
 
 func newSocialHandlers(d Deps) *socialHandlers {
-	return &socialHandlers{
+	h := &socialHandlers{
 		registry: d.Social,
 		codec:    social.NewCodec(d.SocialStateKey, socialStateTTL),
 		sessions: d.Sessions,
@@ -43,6 +49,17 @@ func newSocialHandlers(d Deps) *socialHandlers {
 		client:   d.SocialHTTPClient,
 		issuer:   d.Issuer,
 	}
+	if d.SocialReplay != nil {
+		h.codec.Replay = d.SocialReplay
+	}
+	return h
+}
+
+func (s *socialHandlers) socialCookieName() string {
+	if s.sessions.Secure() {
+		return socialStateCookieSecure
+	}
+	return socialStateCookieDev
 }
 
 // socialCookie builds the state cookie. Every callback consumes the state,
@@ -50,7 +67,7 @@ func newSocialHandlers(d Deps) *socialHandlers {
 // #nosec G124 -- Secure follows the deployment (sessions.Secure()).
 func (s *socialHandlers) socialCookie(value string, maxAge int, expires time.Time) *http.Cookie {
 	var c http.Cookie
-	c.Name = socialCookieName
+	c.Name = s.socialCookieName()
 	c.Value = value
 	c.Path = "/"
 	c.MaxAge = maxAge
@@ -106,13 +123,13 @@ func (s *socialHandlers) login(w http.ResponseWriter, r *http.Request, provider 
 // marks its state consumed, even when a guard rejects it.
 func (s *socialHandlers) callback(w http.ResponseWriter, r *http.Request, provider string) {
 	noStore(w)
-	raw, err := r.Cookie(socialCookieName)
+	raw, err := r.Cookie(s.socialCookieName())
 	if err != nil || raw.Value == "" {
 		writeSocialError(w, oauth.AccessDenied("social login state is required"))
 		return
 	}
 	s.clearSocialCookie(w)
-	if err := s.codec.Consume(raw.Value); err != nil {
+	if err := s.codec.ConsumeContext(r.Context(), raw.Value); err != nil {
 		writeSocialError(w, oauth.AccessDenied("social login state is invalid"))
 		return
 	}
@@ -121,12 +138,12 @@ func (s *socialHandlers) callback(w http.ResponseWriter, r *http.Request, provid
 		writeSocialError(w, oauth.AccessDenied("social login state does not match"))
 		return
 	}
-	if st.Provider != provider {
-		writeSocialError(w, oauth.InvalidRequest("social login provider mismatch"))
-		return
-	}
 	if !s.registry.Has(provider) {
 		writeSocialError(w, oauth.InvalidRequest("unsupported social login provider"))
+		return
+	}
+	if st.Provider != provider {
+		writeSocialError(w, oauth.InvalidRequest("social login provider mismatch"))
 		return
 	}
 	code := r.URL.Query().Get("code")
@@ -152,14 +169,11 @@ func (s *socialHandlers) callback(w http.ResponseWriter, r *http.Request, provid
 		writeSocialError(w, oauth.ServerError(err))
 		return
 	}
-	// The social user has no password: issue the login session with a
-	// per-login random credential tag so no seeded password can be guessed.
-	placeholder, err := randomCredential()
-	if err != nil {
-		writeSocialError(w, oauth.ServerError(err))
-		return
-	}
-	if err := s.sessions.Issue(r.Context(), w, user.Username, placeholder); err != nil {
+	// The social user has no password. Issue binds the session to the user's
+	// stored credential (the empty hash for a freshly provisioned account), so
+	// currentUser accepts it; the cookie is still signed and unguessable, and a
+	// later password change supersedes the social session like any other.
+	if err := s.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash); err != nil {
 		writeSocialError(w, oauth.ServerError(err))
 		return
 	}
@@ -183,6 +197,13 @@ func (s *socialHandlers) findOrCreateUser(ctx context.Context, info social.UserI
 	}
 	u := oauth.User{ID: "social-" + id, Username: username, Email: info.Email, Scopes: []string{"openid", "profile", "email"}}
 	if err := s.users.Create(ctx, u); err != nil {
+		// Two concurrent first logins can race to provision the same
+		// identity; the loser re-reads the winner's row instead of failing.
+		if errors.Is(err, oauth.ErrConflict) {
+			if existing, getErr := s.users.GetByUsername(ctx, username); getErr == nil {
+				return existing, nil
+			}
+		}
 		return oauth.User{}, err
 	}
 	return u, nil

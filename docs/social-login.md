@@ -25,6 +25,11 @@ OAUTH2_AUTH0_CLIENT_ID
 OAUTH2_AUTH0_CLIENT_SECRET
 ```
 
+`okta` and `auth0` are single-tenant providers whose endpoints need a domain
+that this cut cannot configure, so they stay unconfigured even with
+credentials set; setting their variables never sends a secret to a placeholder
+host.
+
 Credentials are held as redacting `config.Secret` values: they are never
 logged, returned in an error body or echoed in a redirect. No credential value
 is stored in this repository, its fixtures or its tests; conformance uses
@@ -57,5 +62,6 @@ The state is single use: **every** callback clears it, including callbacks
 rejected by a later guard. A successful callback exchanges the code at the
 provider token endpoint, fetches userinfo, maps the identity to a local user
 named `<provider>:<sub>` (creating one when absent), establishes the regular
-login session and redirects to a validated same-origin path (default
-`/profile`). Upstream failures never expose provider URLs, tokens or bodies.
+login session and redirects to a validated same-origin path (default `/`,
+which is a real route). Upstream failures never expose provider URLs, tokens or
+bodies.

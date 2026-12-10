@@ -41,14 +41,15 @@ type Deps struct {
 	Sessions *session.Manager
 	Issuer   string
 
-	// Social enables /auth/login/{provider} and /auth/callback/{provider}
-	// whenever at least one provider is configured. It is independent of
-	// conformance mode; SocialStateKey derives the HMAC that signs the login
-	// state cookie (normally the configured session secret). Users backs the
-	// find-or-create mapping of provider identities to local users.
+	// Social is enabled when a provider registry and a user store are wired.
+	// SocialStateKey derives the HMAC that signs the login state cookie; when
+	// at least one provider is configured the state is single use. SocialReplay
+	// is the shared replay store (JWTReplays) that makes that guarantee hold
+	// across replicas and restarts; nil falls back to an in-process map.
 	Social           *social.Registry
 	SocialStateKey   []byte
 	Users            oauth.UserRepository
+	SocialReplay     oauth.JWTReplayRepository
 	SocialHTTPClient *http.Client
 
 	// Clients is the client registry used by RP-initiated logout to resolve

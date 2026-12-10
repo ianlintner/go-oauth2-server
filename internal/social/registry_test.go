@@ -52,6 +52,23 @@ func TestRegistryRequiresBothCredentials(t *testing.T) {
 	}
 }
 
+func TestPlaceholderTenantProvidersStayUnconfigured(t *testing.T) {
+	r := social.NewRegistry(env(map[string]string{
+		"OAUTH2_OKTA_CLIENT_ID":      "id",
+		"OAUTH2_OKTA_CLIENT_SECRET":  "secret",
+		"OAUTH2_AUTH0_CLIENT_ID":     "id",
+		"OAUTH2_AUTH0_CLIENT_SECRET": "secret",
+	}))
+	for _, name := range []string{"okta", "auth0"} {
+		if r.Configured(name) {
+			t.Errorf("%s must not be configured without a tenant domain", name)
+		}
+	}
+	if r.AnyConfigured() {
+		t.Fatal("placeholder credentials must not enable any provider")
+	}
+}
+
 func TestRegistryEndpointsAreFixed(t *testing.T) {
 	r := social.NewRegistry(env(map[string]string{
 		"OAUTH2_GOOGLE_CLIENT_ID":     "id",

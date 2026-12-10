@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,8 +65,9 @@ var builtins = map[string]Endpoints{
 		// #nosec G101 -- fixed public endpoint, not a credential.
 		Authorize: "https://github.com/login/oauth/authorize",
 		// #nosec G101 -- fixed public endpoint, not a credential.
-		Token:    "https://github.com/login/oauth/access_token",
-		Userinfo: "", // GitHub has no standard OIDC userinfo endpoint.
+		Token: "https://github.com/login/oauth/access_token",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Userinfo: "https://api.github.com/user",
 	},
 	"microsoft": {
 		// #nosec G101 -- fixed public endpoint, not a credential.
@@ -120,6 +122,12 @@ func NewRegistry(getenv func(string) string) *Registry {
 		}
 		if name == "github" {
 			p.Scopes = []string{"user:email"}
+		}
+		// Per-tenant providers have placeholder hosts at this cut. Setting
+		// credentials alone must never send a secret or code to a placeholder
+		// tenant; they stay unconfigured until a domain is configurable.
+		if name == "okta" || name == "auth0" {
+			p.Configured = false
 		}
 		r.providers[name] = p
 	}
@@ -253,18 +261,20 @@ func Exchange(client *http.Client, p Provider, code, verifier, redirectURI strin
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	res, err := client.Do(req)
+	tokenRes, err := client.Do(req)
 	if err != nil {
 		return UserInfo{}, &ProviderError{Cause: err}
 	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		return UserInfo{}, &ProviderError{Cause: fmt.Errorf("token endpoint status %d", res.StatusCode)}
+	// Close each response body against its own variable: reusing `res` here
+	// would nil-deref on a failed userinfo call and leak the token body.
+	defer func() { _ = tokenRes.Body.Close() }()
+	if tokenRes.StatusCode != http.StatusOK {
+		return UserInfo{}, &ProviderError{Cause: fmt.Errorf("token endpoint status %d", tokenRes.StatusCode)}
 	}
 	var token struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := decodeBounded(res, &token); err != nil || token.AccessToken == "" {
+	if err := decodeBounded(tokenRes, &token); err != nil || token.AccessToken == "" {
 		return UserInfo{}, &ProviderError{Cause: errors.New("missing access token")}
 	}
 
@@ -274,20 +284,37 @@ func Exchange(client *http.Client, p Provider, code, verifier, redirectURI strin
 	}
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 	req.Header.Set("Accept", "application/json")
-	res, err = client.Do(req)
+	req.Header.Set("User-Agent", "go-oauth2-server-social-login")
+	userRes, err := client.Do(req)
 	if err != nil {
 		return UserInfo{}, &ProviderError{Cause: err}
 	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		return UserInfo{}, &ProviderError{Cause: fmt.Errorf("userinfo endpoint status %d", res.StatusCode)}
+	defer func() { _ = userRes.Body.Close() }()
+	if userRes.StatusCode != http.StatusOK {
+		return UserInfo{}, &ProviderError{Cause: fmt.Errorf("userinfo endpoint status %d", userRes.StatusCode)}
 	}
-	var info UserInfo
-	if err := decodeBounded(res, &info); err != nil || info.Sub == "" {
+	var info struct {
+		Sub   string `json:"sub"`
+		ID    any    `json:"id"`
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	}
+	if err := decodeBounded(userRes, &info); err != nil {
+		return UserInfo{}, &ProviderError{Cause: err}
+	}
+	if info.Sub == "" {
+		// GitHub's /user endpoint returns a numeric/string "id", not "sub".
+		switch v := info.ID.(type) {
+		case string:
+			info.Sub = v
+		case float64:
+			info.Sub = strconv.FormatInt(int64(v), 10)
+		}
+	}
+	if info.Sub == "" {
 		return UserInfo{}, &ProviderError{Cause: errors.New("missing sub claim")}
 	}
-	info.Provider = p.Name
-	return info, nil
+	return UserInfo{Provider: p.Name, Sub: info.Sub, Email: info.Email, Name: info.Name}, nil
 }
 
 // UserInfo is the subset of provider claims needed to map a social identity

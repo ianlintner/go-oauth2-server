@@ -77,8 +77,8 @@ func TestSocialCallbackSuccessAndStateReplay(t *testing.T) {
 	state, cookie := f.login(t)
 
 	rec := f.get("/auth/callback/google?code=valid-code&state="+url.QueryEscape(state), "", cookie)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/profile" {
-		t.Fatalf("success callback = %d loc %q body %s, want 302 /profile", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("success callback = %d loc %q body %s, want 302 /", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	var found bool
 	for _, c := range rec.Result().Cookies() {

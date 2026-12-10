@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/social"
+	"github.com/ianlintner/go-oauth2-server/internal/storage/sqlite"
 )
 
 const testKey = "test-key-" + "0123456789abcdef" + "-only"
@@ -55,6 +56,33 @@ func TestStateSingleUse(t *testing.T) {
 	}
 }
 
+// Single-use state must survive a restart / hold across replicas: two Codec
+// instances sharing the database-backed replay store reject the second use.
+func TestStateSingleUseAcrossCodecs(t *testing.T) {
+	st, err := sqlite.Open(sqlite.MemoryDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a := social.NewCodec([]byte(testKey), time.Minute)
+	b := social.NewCodec([]byte(testKey), time.Minute)
+	a.Replay, b.Replay = st.JWTReplays(), st.JWTReplays()
+	issued, err := a.Issue("google", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := issued.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Consume(cookie); err != nil {
+		t.Fatalf("first Consume: %v", err)
+	}
+	if err := b.Consume(cookie); err != social.ErrStateConsumed {
+		t.Fatalf("second Codec Consume = %v, want ErrStateConsumed", err)
+	}
+}
+
 func TestStateExpiry(t *testing.T) {
 	c := social.NewCodec([]byte(testKey), time.Millisecond)
 	st, err := c.Issue("google", "/profile")
@@ -77,15 +105,15 @@ func TestSafeReturnTo(t *testing.T) {
 		want string
 	}{
 		{"/profile", "/profile"},
-		{"https://attacker.example/", "/profile"},
-		{"//attacker.example", "/profile"},
-		{`/\\attacker.example`, "/profile"},
-		{"/%2fattacker.example", "/profile"},
-		{"/%5cattacker.example", "/profile"},
-		{"/%2Fattacker.example", "/profile"},
-		{"/%5Cattacker.example", "/profile"},
-		{"/ok\r\nX: y", "/profile"},
-		{"", "/profile"},
+		{"https://attacker.example/", "/"},
+		{"//attacker.example", "/"},
+		{`/\\attacker.example`, "/"},
+		{"/%2fattacker.example", "/"},
+		{"/%5cattacker.example", "/"},
+		{"/%2Fattacker.example", "/"},
+		{"/%5Cattacker.example", "/"},
+		{"/ok\r\nX: y", "/"},
+		{"", "/"},
 	} {
 		if got := social.SafeReturnTo(tc.in); got != tc.want {
 			t.Errorf("SafeReturnTo(%q) = %q, want %q", tc.in, got, tc.want)
