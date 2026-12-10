@@ -39,6 +39,20 @@ import (
 // the process indefinitely.
 const shutdownTimeout = 10 * time.Second
 
+// socialEndpoints converts the validated conformance-mode overrides into the
+// registry's endpoint type. Config and social cannot share a type without an
+// import cycle, so this is the single boundary between them.
+func socialEndpoints(overrides config.ProviderEndpoints) map[string]social.Endpoints {
+	if len(overrides) == 0 {
+		return nil
+	}
+	out := make(map[string]social.Endpoints, len(overrides))
+	for name, ep := range overrides {
+		out[name] = social.Endpoints{Authorize: ep.Authorize, Token: ep.Token, Userinfo: ep.Userinfo}
+	}
+	return out
+}
+
 // dpopReplayCapacity bounds the in-memory DPoP jti replay store. Entries live
 // about 90 seconds, so this tolerates roughly a thousand fresh proofs per
 // second before the store fails closed with temporarily_unavailable.
@@ -274,23 +288,25 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	handler := observability.Trace(log, server.New(server.Deps{
-		Metrics:           metrics,
-		Ping:              st.Ping,
-		Conformance:       cfg.ConformanceMode,
-		ConformanceDetail: conformanceDetail,
-		MTLSBaseURL:       cfg.MTLSBaseURL,
-		Service:           svc,
-		Sessions:          sessions,
-		Issuer:            cfg.Issuer,
-		Social:            social.NewRegistry(getenv),
-		SocialStateKey:    []byte(cfg.SessionSecret),
-		Users:             st.Users(),
-		SocialHTTPClient:  social.NewHTTPClient(5 * time.Second),
-		SocialReplay:      st.JWTReplays(),
-		Tokens:            tokens,
-		Clients:           st.Clients(),
-		LogoutHTTPClient:  logoutHTTPClient,
-		Logger:            log,
+		Metrics:                     metrics,
+		Ping:                        st.Ping,
+		Conformance:                 cfg.ConformanceMode,
+		ConformanceDetail:           conformanceDetail,
+		MTLSBaseURL:                 cfg.MTLSBaseURL,
+		ProviderBaseURLConfigurable: cfg.ProviderBaseURLConfigurable(),
+		Service:                     svc,
+		Sessions:                    sessions,
+		Issuer:                      cfg.Issuer,
+		Social:                      social.NewRegistryWithEndpoints(getenv, socialEndpoints(cfg.ProviderEndpoints)),
+		SocialStateKey:              []byte(cfg.SessionSecret),
+		SocialDefaultReturnTo:       cfg.SocialDefaultReturnTo,
+		Users:                       st.Users(),
+		SocialHTTPClient:            social.NewHTTPClient(5 * time.Second),
+		SocialReplay:                st.JWTReplays(),
+		Tokens:                      tokens,
+		Clients:                     st.Clients(),
+		LogoutHTTPClient:            logoutHTTPClient,
+		Logger:                      log,
 		// DPoP replay state lives in the primary database when storage is
 		// persistent (see replay above); server nonces are stateless.
 		DPoP:               dpop.NewVerifier(dpop.Config{Clock: oauth.SystemClock{}, Replay: replay}),

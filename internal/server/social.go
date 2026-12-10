@@ -38,6 +38,8 @@ type socialHandlers struct {
 	users    oauth.UserRepository
 	client   *http.Client
 	issuer   string
+	// defaultReturnTo is used only when the login request has no return_to.
+	defaultReturnTo string
 }
 
 func newSocialHandlers(d Deps) *socialHandlers {
@@ -48,6 +50,9 @@ func newSocialHandlers(d Deps) *socialHandlers {
 		users:    d.Users,
 		client:   d.SocialHTTPClient,
 		issuer:   d.Issuer,
+		// SafeReturnTo is applied again on issue, so an unsafe configured
+		// default can never become a redirect target.
+		defaultReturnTo: social.SafeReturnTo(d.SocialDefaultReturnTo),
 	}
 	if d.SocialReplay != nil {
 		h.codec.Replay = d.SocialReplay
@@ -96,7 +101,11 @@ func (s *socialHandlers) login(w http.ResponseWriter, r *http.Request, provider 
 		return
 	}
 
-	st, err := s.codec.Issue(provider, r.URL.Query().Get("return_to"))
+	returnTo := r.URL.Query().Get("return_to")
+	if returnTo == "" {
+		returnTo = s.defaultReturnTo
+	}
+	st, err := s.codec.Issue(provider, returnTo)
 	if err != nil {
 		writeSocialError(w, oauth.ServerError(err))
 		return

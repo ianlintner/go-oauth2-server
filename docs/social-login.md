@@ -37,11 +37,30 @@ placeholder values only. A known provider without both credentials is rejected
 with `400 {"error":"provider_not_configured"}` on login; an unknown provider is
 rejected with `invalid_request`.
 
-Authorize, token and userinfo endpoints are the real providers' fixed URLs.
-Per-tenant providers (`okta`, `auth0`) need their deployment domain wired in a
-later cut; configurable base URLs and the contract's runner-owned mock IdP are
-a separate capability (`provider-base-url-configurable`), not part of this
-surface.
+Authorize, token and userinfo endpoints are the real providers' fixed URLs
+outside conformance mode. The `provider-base-url-configurable` capability is
+off by default and becomes active only when a complete set of loopback
+endpoint overrides is accepted at config load:
+
+```
+OAUTH2_GOOGLE_AUTH_URL=http://127.0.0.1:8098/authorize
+OAUTH2_GOOGLE_TOKEN_URL=http://127.0.0.1:8098/token
+OAUTH2_GOOGLE_USERINFO_URL=http://127.0.0.1:8098/userinfo
+```
+
+The same triple exists for every known provider. An override is refused unless
+`OAUTH2_CONFORMANCE_MODE=1` and all three URLs are absolute `http` loopback
+origins with a path and no userinfo, query or fragment: a partial set, a
+non-loopback or `https` origin, or any override outside conformance mode aborts
+startup. With no active override, production endpoints are unchanged and the
+capability is not advertised. Operations mode uses the runner's fixed mock IdP
+at `http://127.0.0.1:8098` and refuses to run if that port is busy.
+
+For conformance runs, `OAUTH2_SOCIAL_DEFAULT_RETURN_TO` may set the post-login
+destination used when a login request omits `return_to` (conformance mode
+only, same-origin absolute path, e.g. `/profile`). It is validated at config
+load and again through `SafeReturnTo` on every request; the configured path is
+mounted so the destination is a real route. The default without it stays `/`.
 
 ## CSRF state and PKCE
 

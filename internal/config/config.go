@@ -132,7 +132,33 @@ type Config struct {
 	MTLSKey          string
 	MTLSClientCAFile string
 	MTLSBaseURL      string
+
+	// SocialDefaultReturnTo overrides the post-login destination when a login
+	// request carries no return_to. Conformance mode only; still re-validated
+	// against the same-origin rule at request time.
+	SocialDefaultReturnTo string
+
+	// ProviderEndpoints contains conformance-mode-only endpoint overrides.
+	// Never populated outside conformance mode; see ProviderEndpointURLs.
+	ProviderEndpoints ProviderEndpoints
 }
+
+// ProviderEndpointURLs are conformance-mode overrides for one provider's
+// authorize, token and userinfo endpoints. Production always uses the fixed
+// public endpoints in the social registry.
+type ProviderEndpointURLs struct {
+	Authorize string
+	Token     string
+	Userinfo  string
+}
+
+// ProviderEndpoints holds the active conformance-mode endpoint overrides keyed
+// by provider name. It is empty unless every override passed validation.
+type ProviderEndpoints map[string]ProviderEndpointURLs
+
+// ProviderBaseURLConfigurable reports whether the conformance-mode endpoint
+// overrides are active, the promise advertised by /conformance/capabilities.
+func (c Config) ProviderBaseURLConfigurable() bool { return len(c.ProviderEndpoints) > 0 }
 
 // MTLSEnabled reports whether the native mTLS listener is configured.
 func (c Config) MTLSEnabled() bool { return c.MTLSAddr != "" }
@@ -277,6 +303,23 @@ func Load(getenv func(string) string) (Config, error) {
 		fail("OAUTH2_CONFORMANCE_MODE must be 1 or unset (got %q)", mode)
 	}
 
+	// Post-login destination: conformance mode only, same-origin absolute path.
+	cfg.SocialDefaultReturnTo = get("OAUTH2_SOCIAL_DEFAULT_RETURN_TO")
+	if cfg.SocialDefaultReturnTo != "" {
+		if !cfg.ConformanceMode {
+			fail("OAUTH2_SOCIAL_DEFAULT_RETURN_TO requires OAUTH2_CONFORMANCE_MODE=1")
+		} else if err := validateReturnTo(cfg.SocialDefaultReturnTo); err != nil {
+			fail("OAUTH2_SOCIAL_DEFAULT_RETURN_TO %v", err)
+		}
+	}
+
+	// Provider endpoint overrides: conformance mode only, one complete triple
+	// per known provider, and loopback http origins only (contract §7.10).
+	cfg.ProviderEndpoints, err = validateProviderEndpoints(get, cfg.ConformanceMode)
+	if err != nil {
+		fail("OAUTH2 provider endpoint overrides %v", err)
+	}
+
 	// RFC 9396 types and RFC 9101 policy.
 	cfg.AuthorizationDetailsTypes = strings.FieldsFunc(get("OAUTH2_AUTHORIZATION_DETAILS_TYPES"), func(r rune) bool { return r == ',' || r == ' ' })
 	if cfg.RequireSignedRequestObject, err = boolEnv(get("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT"), false); err != nil {
@@ -340,6 +383,110 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid configuration: %s", strings.Join(problems, "; "))
 	}
 	return cfg, nil
+}
+
+// knownSocialProviders mirrors internal/social's provider registry. Config
+// cannot import that package (it imports config), so the list is repeated here
+// and covered by tests; an unknown prefix is refused, never ignored.
+var knownSocialProviders = []string{"google", "github", "microsoft", "azure", "okta", "auth0"}
+
+// validateProviderEndpoints reads OAUTH2_<PROVIDER>_{AUTH,TOKEN,USERINFO}_URL.
+// The overrides exist solely for the contract's runner-owned loopback IdP: all
+// three must be set together, only to absolute http loopback URLs with a path
+// and no query/userinfo/fragment, and only while conformance mode is on.
+// Anything else fails closed at config load; production never sees them.
+func validateProviderEndpoints(get func(string) string, conformance bool) (ProviderEndpoints, error) {
+	out := make(ProviderEndpoints)
+	var problems []string
+	for _, name := range knownSocialProviders {
+		prefix := "OAUTH2_" + strings.ToUpper(name) + "_"
+		raw := map[string]string{
+			"auth":     get(prefix + "AUTH_URL"),
+			"token":    get(prefix + "TOKEN_URL"),
+			"userinfo": get(prefix + "USERINFO_URL"),
+		}
+		set := 0
+		for _, v := range raw {
+			if v != "" {
+				set++
+			}
+		}
+		if set == 0 {
+			continue
+		}
+		if !conformance {
+			problems = append(problems, prefix+"*_URL requires OAUTH2_CONFORMANCE_MODE=1")
+			continue
+		}
+		if set != 3 {
+			problems = append(problems, prefix+"*_URL must set all three of AUTH_URL, TOKEN_URL and USERINFO_URL together")
+			continue
+		}
+		invalid := false
+		for _, suffix := range []string{"AUTH_URL", "TOKEN_URL", "USERINFO_URL"} {
+			key := prefix + suffix
+			if err := validateLoopbackEndpoint(raw[strings.ToLower(strings.TrimSuffix(suffix, "_URL"))]); err != nil {
+				problems = append(problems, key+" "+err.Error())
+				invalid = true
+			}
+		}
+		if !invalid {
+			out[name] = ProviderEndpointURLs{
+				Authorize: raw["auth"], Token: raw["token"], Userinfo: raw["userinfo"],
+			}
+		}
+	}
+	return out, errors.Join(toErrors(problems)...)
+}
+
+func toErrors(problems []string) []error {
+	errs := make([]error, 0, len(problems))
+	for _, p := range problems {
+		errs = append(errs, errors.New(p))
+	}
+	return errs
+}
+
+// validateReturnTo is the config-load mirror of social.SafeReturnTo's
+// same-origin rule. The handler re-applies SafeReturnTo at request time, so
+// validation here is a fail-closed guard against a typo in operator config.
+func validateReturnTo(raw string) error {
+	if raw == "" || raw[0] != '/' {
+		return errors.New("must be a same-origin absolute path")
+	}
+	if len(raw) > 1 && (raw[1] == '/' || raw[1] == '\\') || strings.ContainsRune(raw, '\\') {
+		return errors.New("must be a same-origin path")
+	}
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "/%2f") || strings.Contains(lower, "/%5c") {
+		return errors.New("must be a same-origin path")
+	}
+	if strings.ContainsAny(raw, "{}") {
+		return errors.New("must be a literal path without ServeMux wildcards")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Fragment != "" || u.RawQuery != "" {
+		return errors.New("must be a same-origin path with no query or fragment")
+	}
+	return nil
+}
+
+func validateLoopbackEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("is not a valid URL")
+	}
+	if !u.IsAbs() || u.Host == "" || u.Scheme != "http" {
+		return errors.New("must be an absolute http URL on a loopback host")
+	}
+	host := u.Hostname()
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return errors.New("must use a loopback host (127.0.0.1, localhost or ::1)")
+	}
+	if u.User != nil || u.Path == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return errors.New("must be an http loopback URL with a path and no userinfo, query or fragment")
+	}
+	return nil
 }
 
 // validateMTLS reads and validates the OAUTH2_MTLS_* variables. A partial

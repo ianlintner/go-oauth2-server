@@ -32,9 +32,12 @@ func WithClientCertificate(next http.Handler, roots *x509.CertPool) http.Handler
 // advertisement (section 7.2). It is mounted only in conformance mode. mtls is
 // advertised only when the native listener is configured; storage-fault is
 // always advertised there because the toggle is mounted in that mode.
-func capabilities(mtlsBaseURL string) http.HandlerFunc {
+func capabilities(mtlsBaseURL string, providerBaseURLConfigurable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		caps := []string{"storage-fault"}
+		if providerBaseURLConfigurable {
+			caps = append([]string{"provider-base-url-configurable"}, caps...)
+		}
 		body := map[string]any{"interface_version": 2, "capabilities": caps}
 		if mtlsBaseURL != "" {
 			body["capabilities"] = append([]string{"mtls"}, caps...)

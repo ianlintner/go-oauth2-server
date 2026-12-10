@@ -1,8 +1,10 @@
-# G-06 ticket 1: operations-profile harness config. The metric family names
-# are the decided Go names; ticket 3 added the aggregate samples and the
-# failed-authentication counter this config points at. Placeholder
-# social-login credentials are set by scripts/conformance-run.sh and are
-# harmless until ticket 5 reads them.
+# G-06 operations-profile harness config. The metric family names are the
+# decided Go names; ticket 3 added the aggregate samples and the
+# failed-authentication counter this config points at. The runner-owned mock IdP
+# listener is bound on this fixed loopback origin (contract §7.10); operations
+# mode points the Google endpoints at it with OAUTH2_GOOGLE_*_URL overrides.
+mockIdp:
+  origin: http://127.0.0.1:8098
 metrics:
   requestsTotal: oauth2_server_requests_total
   requestsByStatusClass: oauth2_server_requests_by_class_total
