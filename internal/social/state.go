@@ -188,7 +188,7 @@ func (c *Codec) ConsumeContext(ctx context.Context, cookie string) error {
 // reinterpreted as an authority by a browser or proxy. Rejecting percent-
 // encoded separators closes the "/%2fhost" and "/%5chost" redirects.
 func SafeReturnTo(raw string) string {
-	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
+	if raw == "" || raw[0] != '/' || (len(raw) > 1 && (raw[1] == '/' || raw[1] == '\\')) ||
 		strings.ContainsRune(raw, '\\') {
 		return "/"
 	}
