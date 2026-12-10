@@ -9,3 +9,5 @@ runtime/health-200-no-auth.yaml
 runtime/ready-200-database-ok.yaml
 runtime/ready-conformance-detail.yaml
 runtime/ready-conformance-detail-no-secrets.yaml
+runtime/events-health-endpoint.yaml
+runtime/ready-503-when-storage-unhealthy.yaml

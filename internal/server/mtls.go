@@ -30,12 +30,14 @@ func WithClientCertificate(next http.Handler, roots *x509.CertPool) http.Handler
 
 // capabilities serves the conformance contract's SUT interface v2
 // advertisement (section 7.2). It is mounted only in conformance mode. mtls is
-// advertised only when the native listener is configured.
+// advertised only when the native listener is configured; storage-fault is
+// always advertised there because the toggle is mounted in that mode.
 func capabilities(mtlsBaseURL string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		body := map[string]any{"interface_version": 2, "capabilities": []string{}}
+		caps := []string{"storage-fault"}
+		body := map[string]any{"interface_version": 2, "capabilities": caps}
 		if mtlsBaseURL != "" {
-			body["capabilities"] = []string{"mtls"}
+			body["capabilities"] = append([]string{"mtls"}, caps...)
 			body["mtls"] = map[string]any{"base_url": mtlsBaseURL}
 		}
 		writeJSON(w, http.StatusOK, body)
