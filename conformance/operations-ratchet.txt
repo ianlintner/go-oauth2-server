@@ -3,7 +3,8 @@
 # copies ONLY these files into the runner's scenario tree, so newly added or
 # draft scenarios cannot turn this ratchet red before their implementation
 # tickets land. A missing listed file fails the run closed.
-# Ticket 3 added the four metrics-* scenarios; ticket 6 deletes this ratchet
+# Ticket 3 added the four metrics-* scenarios; ticket 4 added the six
+# social-login scenarios. Ticket 6 deletes this ratchet
 # when the operations profile is claimed in conformance.yaml and every stable
 # operations scenario is green.
 runtime/health-200-no-auth.yaml
@@ -16,3 +17,9 @@ runtime/metrics-prometheus-text-format.yaml
 runtime/metrics-request-counter-status-class.yaml
 runtime/metrics-duration-histogram.yaml
 runtime/metrics-failed-authentications-counter.yaml
+social-login/provider-not-configured.yaml
+social-login/login-redirect-state.yaml
+social-login/callback-state-missing-access-denied.yaml
+social-login/callback-state-mismatch-access-denied.yaml
+social-login/callback-provider-mismatch-invalid-request.yaml
+social-login/callback-unsupported-provider-invalid-request.yaml

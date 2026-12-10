@@ -29,6 +29,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
 	"github.com/ianlintner/go-oauth2-server/internal/session"
+	"github.com/ianlintner/go-oauth2-server/internal/social"
 	"github.com/ianlintner/go-oauth2-server/internal/storage/postgres"
 	"github.com/ianlintner/go-oauth2-server/internal/storage/sqlite"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -84,7 +85,11 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 
-	cfg, err := config.Load(opts.Getenv)
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	cfg, err := config.Load(getenv)
 	if err != nil {
 		closeListener()
 		return err
@@ -277,6 +282,11 @@ func Run(ctx context.Context, opts Options) error {
 		Service:           svc,
 		Sessions:          sessions,
 		Issuer:            cfg.Issuer,
+		Social:            social.NewRegistry(getenv),
+		SocialStateKey:    []byte(cfg.SessionSecret),
+		Users:             st.Users(),
+		SocialHTTPClient:  social.NewHTTPClient(5 * time.Second),
+		SocialReplay:      st.JWTReplays(),
 		Tokens:            tokens,
 		Clients:           st.Clients(),
 		LogoutHTTPClient:  logoutHTTPClient,

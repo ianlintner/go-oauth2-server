@@ -18,6 +18,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/session"
+	"github.com/ianlintner/go-oauth2-server/internal/social"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
 
@@ -39,6 +40,17 @@ type Deps struct {
 	Service  *authcode.Service
 	Sessions *session.Manager
 	Issuer   string
+
+	// Social is enabled when a provider registry and a user store are wired.
+	// SocialStateKey derives the HMAC that signs the login state cookie; when
+	// at least one provider is configured the state is single use. SocialReplay
+	// is the shared replay store (JWTReplays) that makes that guarantee hold
+	// across replicas and restarts; nil falls back to an in-process map.
+	Social           *social.Registry
+	SocialStateKey   []byte
+	Users            oauth.UserRepository
+	SocialReplay     oauth.JWTReplayRepository
+	SocialHTTPClient *http.Client
 
 	// Clients is the client registry used by RP-initiated logout to resolve
 	// id_token_hint audiences and post_logout_redirect_uris. When nil (no
@@ -111,6 +123,12 @@ func New(d Deps) http.Handler {
 	}
 	detail := d.ConformanceDetail
 	mux := http.NewServeMux()
+	// A successful social login with no return_to lands here (see
+	// social.SafeReturnTo). Without a handler the default destination would
+	// be a 404; keep this minimal and free of session details.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 	mux.Handle("GET /healthz", health.NewHandler())
 	mux.Handle("GET /health", health.NewHandler())
 	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))
@@ -122,6 +140,16 @@ func New(d Deps) http.Handler {
 	})
 	if d.Metrics != nil {
 		mux.Handle("GET /metrics", d.Metrics.Handler())
+	}
+
+	if d.Social != nil && d.Sessions != nil && d.Users != nil {
+		s := newSocialHandlers(d)
+		mux.HandleFunc("GET /auth/login/{provider}", func(w http.ResponseWriter, r *http.Request) {
+			s.login(w, r, r.PathValue("provider"))
+		})
+		mux.HandleFunc("GET /auth/callback/{provider}", func(w http.ResponseWriter, r *http.Request) {
+			s.callback(w, r, r.PathValue("provider"))
+		})
 	}
 
 	if d.Conformance {

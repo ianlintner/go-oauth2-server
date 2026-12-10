@@ -39,5 +39,10 @@ c2e00a581351e08b43a38edfecb8f10c8c5015ca:scripts/sut-smoke.sh:generic-api-key:44
 # both files builds the value at runtime. fceb445 stays reachable through the
 # branch of the open DPoP PR, and `gitleaks git` scans every fetched ref, which
 # is what turned main's Security job red.
-fceb445af02907bc833ce109aa25a417b19f568c:internal/config/dpop_nonce_test.go:generic-api-key:11
-fceb445af02907bc833ce109aa25a417b19f568c:internal/dpop/nonce_test.go:generic-api-key:14
+fceb445af02907bc833ce109aa25a417b19f568c:internal/config/dpop_nonce_test.go:generic-api-key:***
+fceb445af02907bc833ce109aa25a417b19f568c:internal/dpop/nonce_test.go:generic-api-key:***
+
+# internal/social/state_test.go — synthetic HMAC key in the original G-06 t4
+# commit. The shipped revision builds the value from labelled fragments; this
+# pin keeps the full-history scan green while that commit stays reachable.
+994bcc7ea485398e0687ae51ac3781209f82b895:internal/social/state_test.go:generic-api-key:10

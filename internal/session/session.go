@@ -78,6 +78,9 @@ func New(key []byte, clock oauth.Clock, secure bool, store oauth.SessionReposito
 	return &Manager{key: append([]byte(nil), key...), clock: clock, secure: secure, store: store}, nil
 }
 
+// Secure reports whether cookies are issued with the Secure attribute.
+func (m *Manager) Secure() bool { return m.secure }
+
 func (m *Manager) name() string {
 	if m.secure {
 		return cookieNameSecure
