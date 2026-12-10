@@ -15,6 +15,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
+	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/session"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
@@ -39,6 +40,7 @@ type oauthHandlers struct {
 	clients             oauth.ClientRepository
 	logoutNotifier      LogoutNotifier
 	log                 *slog.Logger
+	metrics             *observability.Metrics // nil: failed-auth counter off
 }
 
 func newOAuthHandlers(d Deps) *oauthHandlers {
@@ -46,7 +48,7 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg, metrics: d.Metrics}
 	newBroadcaster := func() *LogoutBroadcaster {
 		return &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger, HTTPClient: d.LogoutHTTPClient}
 	}
@@ -72,6 +74,12 @@ func (h *oauthHandlers) fail(w http.ResponseWriter, r *http.Request, err error) 
 	e := oauth.AsError(err)
 	if e != nil && e.Code == oauth.CodeServerError {
 		h.log.ErrorContext(r.Context(), "oauth request failed", "path", r.URL.Path, "error", e.Cause)
+	}
+	// Every invalid_client is a rejected client authentication: token,
+	// introspection, revocation, PAR and the front channel alike. Count it
+	// here, once, at the single HTTP boundary where the error is emitted.
+	if e != nil && e.Code == oauth.CodeInvalidClient && h.metrics != nil {
+		h.metrics.RecordFailedAuthentication()
 	}
 	WriteError(w, err)
 }
@@ -391,6 +399,13 @@ func (h *oauthHandlers) token(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, err := h.svc.Token(ctx, r.Header.Get("Authorization"), p)
 	if err != nil {
+		// A rejected refresh credential is a failed authentication. Other
+		// invalid_grant causes (code replay, expiring device code) are not
+		// authentication failures and must not inflate this counter.
+		if oe := oauth.AsError(err); oe != nil && oe.Code == oauth.CodeInvalidGrant &&
+			p.Get("grant_type") == "refresh_token" && h.metrics != nil {
+			h.metrics.RecordFailedAuthentication()
+		}
 		h.fail(w, r, err)
 		return
 	}

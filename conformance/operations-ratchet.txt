@@ -3,11 +3,16 @@
 # copies ONLY these files into the runner's scenario tree, so newly added or
 # draft scenarios cannot turn this ratchet red before their implementation
 # tickets land. A missing listed file fails the run closed.
-# Ticket 6 deletes this ratchet when the operations profile is claimed in
-# conformance.yaml and every stable operations scenario is green.
+# Ticket 3 added the four metrics-* scenarios; ticket 6 deletes this ratchet
+# when the operations profile is claimed in conformance.yaml and every stable
+# operations scenario is green.
 runtime/health-200-no-auth.yaml
 runtime/ready-200-database-ok.yaml
 runtime/ready-conformance-detail.yaml
 runtime/ready-conformance-detail-no-secrets.yaml
 runtime/events-health-endpoint.yaml
 runtime/ready-503-when-storage-unhealthy.yaml
+runtime/metrics-prometheus-text-format.yaml
+runtime/metrics-request-counter-status-class.yaml
+runtime/metrics-duration-histogram.yaml
+runtime/metrics-failed-authentications-counter.yaml
