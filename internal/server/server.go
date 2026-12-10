@@ -18,6 +18,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/observability"
 	"github.com/ianlintner/go-oauth2-server/internal/session"
+	"github.com/ianlintner/go-oauth2-server/internal/social"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
 
@@ -39,6 +40,16 @@ type Deps struct {
 	Service  *authcode.Service
 	Sessions *session.Manager
 	Issuer   string
+
+	// Social enables /auth/login/{provider} and /auth/callback/{provider}
+	// whenever at least one provider is configured. It is independent of
+	// conformance mode; SocialStateKey derives the HMAC that signs the login
+	// state cookie (normally the configured session secret). Users backs the
+	// find-or-create mapping of provider identities to local users.
+	Social           *social.Registry
+	SocialStateKey   []byte
+	Users            oauth.UserRepository
+	SocialHTTPClient *http.Client
 
 	// Clients is the client registry used by RP-initiated logout to resolve
 	// id_token_hint audiences and post_logout_redirect_uris. When nil (no
@@ -122,6 +133,16 @@ func New(d Deps) http.Handler {
 	})
 	if d.Metrics != nil {
 		mux.Handle("GET /metrics", d.Metrics.Handler())
+	}
+
+	if d.Social != nil && d.Sessions != nil && d.Users != nil {
+		s := newSocialHandlers(d)
+		mux.HandleFunc("GET /auth/login/{provider}", func(w http.ResponseWriter, r *http.Request) {
+			s.login(w, r, r.PathValue("provider"))
+		})
+		mux.HandleFunc("GET /auth/callback/{provider}", func(w http.ResponseWriter, r *http.Request) {
+			s.callback(w, r, r.PathValue("provider"))
+		})
 	}
 
 	if d.Conformance {
