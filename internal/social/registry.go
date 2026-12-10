@@ -4,9 +4,9 @@
 //
 // Provider credentials are read from the environment and held as
 // config.Secret values so they can never be logged or echoed. Provider
-// authorize/token/userinfo endpoints are the real providers' fixed public
-// URLs; making them configurable is a separate capability (ticket 5) and is
-// deliberately not part of this package's environment surface.
+// authorize/token/userinfo endpoints are the real providers' fixed
+// public URLs by default. In conformance mode only, validated loopback
+// overrides point them at the runner-owned mock IdP (contract §7.10).
 package social
 
 import (
@@ -103,11 +103,22 @@ var builtins = map[string]Endpoints{
 	},
 }
 
-// NewRegistry builds the registry from an environment lookup. Only the
-// credential variables are read; endpoint overrides are not supported here.
+// NewRegistry builds the registry from an environment lookup. Endpoint
+// overrides are accepted only from the validated conformance-mode config;
+// without them every provider keeps its fixed public endpoints.
 func NewRegistry(getenv func(string) string) *Registry {
+	return NewRegistryWithEndpoints(getenv, nil)
+}
+
+// NewRegistryWithEndpoints installs validated conformance-mode endpoint
+// overrides. Production callers pass nil: fixed provider endpoints are never
+// operator-configurable outside conformance mode.
+func NewRegistryWithEndpoints(getenv func(string) string, overrides map[string]Endpoints) *Registry {
 	r := &Registry{providers: make(map[string]*Provider, len(builtins))}
 	for name, ep := range builtins {
+		if override, ok := overrides[name]; ok {
+			ep = override
+		}
 		prefix := "OAUTH2_" + strings.ToUpper(name) + "_"
 		id := config.Secret(strings.TrimSpace(getenv(prefix + "CLIENT_ID")))
 		secret := config.Secret(strings.TrimSpace(getenv(prefix + "CLIENT_SECRET")))

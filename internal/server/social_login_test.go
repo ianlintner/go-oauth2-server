@@ -72,6 +72,15 @@ func TestSocialLoginRoutes(t *testing.T) {
 	}
 }
 
+func TestSocialDefaultReturnToFromConfig(t *testing.T) {
+	f := newSocialFixtureWithReturnTo(t, true, "/profile")
+	state, cookie := f.login(t)
+	rec := f.get("/auth/callback/google?code=valid-code&state="+url.QueryEscape(state), "", cookie)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/profile" {
+		t.Fatalf("callback = %d %q, want 302 /profile", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
 func TestSocialCallbackSuccessAndStateReplay(t *testing.T) {
 	f := newSocialFixture(t, true)
 	state, cookie := f.login(t)

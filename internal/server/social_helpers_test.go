@@ -58,13 +58,18 @@ func writeSocialJSON(w http.ResponseWriter, status int, body any) {
 }
 
 type socialFixture struct {
-	handler  http.Handler
-	reg      *social.Registry
-	sessions *session.Manager
-	users    oauth.UserRepository
+	handler         http.Handler
+	reg             *social.Registry
+	sessions        *session.Manager
+	users           oauth.UserRepository
+	defaultReturnTo string
 }
 
 func newSocialFixture(t *testing.T, conformance bool) *socialFixture {
+	return newSocialFixtureWithReturnTo(t, conformance, "")
+}
+
+func newSocialFixtureWithReturnTo(t *testing.T, conformance bool, defaultReturnTo string) *socialFixture {
 	t.Helper()
 	_, ep := fakeProvider(t)
 	getenv := func(k string) string {
@@ -91,9 +96,9 @@ func newSocialFixture(t *testing.T, conformance bool) *socialFixture {
 	h := server.New(server.Deps{
 		Social: reg, Sessions: sess, Users: st.Users(), Issuer: issuer,
 		SocialStateKey: []byte("0123456789abcdef0123456789abcdef"), SocialHTTPClient: social.NewHTTPClient(time.Second),
-		Conformance: conformance,
+		Conformance: conformance, SocialDefaultReturnTo: defaultReturnTo,
 	})
-	return &socialFixture{handler: h, reg: reg, sessions: sess, users: st.Users()}
+	return &socialFixture{handler: h, reg: reg, sessions: sess, users: st.Users(), defaultReturnTo: defaultReturnTo}
 }
 
 func (f *socialFixture) get(path, accept, cookie string) *httptest.ResponseRecorder {

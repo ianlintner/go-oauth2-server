@@ -4,7 +4,10 @@
 # draft scenarios cannot turn this ratchet red before their implementation
 # tickets land. A missing listed file fails the run closed.
 # Ticket 3 added the four metrics-* scenarios; ticket 4 added the six
-# social-login scenarios. Ticket 6 deletes this ratchet
+# social-login scenarios; ticket 5 added the passing mock-IdP draft. The other
+# draft, post-login-redirect-validated, stays out: its {{unsafe_return_to}}
+# variable is unbound by the pinned contract and cannot be set --sut-config.
+# Ticket 6 deletes this ratchet
 # when the operations profile is claimed in conformance.yaml and every stable
 # operations scenario is green.
 runtime/health-200-no-auth.yaml
@@ -23,3 +26,4 @@ social-login/callback-state-missing-access-denied.yaml
 social-login/callback-state-mismatch-access-denied.yaml
 social-login/callback-provider-mismatch-invalid-request.yaml
 social-login/callback-unsupported-provider-invalid-request.yaml
+social-login/callback-success-with-mock-idp.yaml

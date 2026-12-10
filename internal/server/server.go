@@ -51,6 +51,10 @@ type Deps struct {
 	Users            oauth.UserRepository
 	SocialReplay     oauth.JWTReplayRepository
 	SocialHTTPClient *http.Client
+	// SocialDefaultReturnTo is the conformance-mode destination after a
+	// successful social login when the login request carries no return_to.
+	// Empty keeps the safe default "/". Always re-validated as same-origin.
+	SocialDefaultReturnTo string
 
 	// Clients is the client registry used by RP-initiated logout to resolve
 	// id_token_hint audiences and post_logout_redirect_uris. When nil (no
@@ -87,6 +91,10 @@ type Deps struct {
 	// and certificate-bound-token metadata and, in conformance mode, the
 	// /conformance/capabilities advertisement. Empty leaves mTLS off.
 	MTLSBaseURL string
+
+	// ProviderBaseURLConfigurable is set only when validated conformance-mode
+	// endpoint overrides are active; it advertises the §7.10 capability.
+	ProviderBaseURLConfigurable bool
 
 	// Logger receives internal error causes, which are never sent to clients.
 	Logger *slog.Logger
@@ -129,6 +137,13 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	// The conformance-mode default post-login destination must be a real
+	// route, not a 404. Config validation keeps it a safe same-origin path.
+	if d.SocialDefaultReturnTo != "" {
+		mux.HandleFunc("GET "+d.SocialDefaultReturnTo, func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		})
+	}
 	mux.Handle("GET /healthz", health.NewHandler())
 	mux.Handle("GET /health", health.NewHandler())
 	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))
@@ -153,7 +168,7 @@ func New(d Deps) http.Handler {
 	}
 
 	if d.Conformance {
-		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL))
+		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL, d.ProviderBaseURLConfigurable))
 		mux.HandleFunc("POST /conformance/storage-fault", storageFaultHandler(fault))
 	}
 

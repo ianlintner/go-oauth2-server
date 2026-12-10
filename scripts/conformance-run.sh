@@ -9,9 +9,11 @@
 #     - optional: run just one profile (default: all five, in the order below)
 #
 #   CONFORMANCE_PROFILE=operations
-#     - run the G-06 ratcheted operations slice (the four health/ready
-#       scenarios). Refused with the mTLS and logout opt-ins because each owns
-#       the runner's single --sut-config.
+#     - run the G-06 ratcheted operations slice. The runner's mock IdP is bound
+#       on the loopback origin in conformance/sut-config.operations.yaml and the
+#       SUT's Google endpoints are overridden to it for that run only. Refused
+#       with the mTLS and logout opt-ins because each owns the runner's single
+#       --sut-config; also refused when the mock IdP port is already busy.
 #
 #   SUT=go    (default) build and start this repository's server
 #   SUT=rust  start the Rust reference; RUST_SUT_BIN must name a prebuilt
@@ -199,10 +201,24 @@ if [ "$ops" -eq 1 ]; then
   ops_config="$repo_root/conformance/sut-config.operations.yaml"
   [ -f "$ops_config" ] || { echo "missing $ops_config" >&2; exit 1; }
   sut_config_flag=(--sut-config "$ops_config")
+  mock_origin="$(sed -n 's/^[[:space:]]*origin:[[:space:]]*//p' "$ops_config" | head -1)"
+  case "$mock_origin" in
+    http://127.0.0.1:[0-9]*) mock_port="${mock_origin##*:}" ;;
+    *) echo "sut-config.operations.yaml needs a loopback http mockIdp.origin" >&2; exit 1 ;;
+  esac
+  # Fail closed rather than let a stray listener answer as the mock IdP.
+  python3 "$repo_root/scripts/check-loopback-port.py" --port "$mock_port" || {
+    echo "mock IdP port $mock_port is busy; refusing to run operations" >&2
+    exit 1
+  }
   metrics_env=(
     OAUTH2_METRICS_ENABLED=true
     OAUTH2_GOOGLE_CLIENT_ID=conformance-dummy-client
     OAUTH2_GOOGLE_CLIENT_SECRET=conformance-dummy-secret
+    "OAUTH2_GOOGLE_AUTH_URL=${mock_origin}/authorize"
+    "OAUTH2_GOOGLE_TOKEN_URL=${mock_origin}/token"
+    "OAUTH2_GOOGLE_USERINFO_URL=${mock_origin}/userinfo"
+    OAUTH2_SOCIAL_DEFAULT_RETURN_TO=/profile
   )
 fi
 issuer="$(sed -n 's/^issuer:[[:space:]]*//p' "$work/seed.yaml")"
