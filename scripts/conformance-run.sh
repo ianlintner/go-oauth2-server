@@ -9,11 +9,13 @@
 #     - optional: run just one profile (default: all five, in the order below)
 #
 #   CONFORMANCE_PROFILE=operations
-#     - run the G-06 ratcheted operations slice. The runner's mock IdP is bound
-#       on the loopback origin in conformance/sut-config.operations.yaml and the
-#       SUT's Google endpoints are overridden to it for that run only. Refused
-#       with the mTLS and logout opt-ins because each owns the runner's single
-#       --sut-config; also refused when the mock IdP port is already busy.
+#     - run the full contract operations tree in its own step. The runner's mock
+#       IdP is bound on the loopback origin in conformance/sut-config.operations.yaml
+#       and the SUT's Google endpoints are overridden to it for that run only.
+#       All 15 stable scenarios must pass; draft scenarios are reported (DEFER)
+#       but do not fail the run. Refused with the mTLS and logout opt-ins because
+#       each owns the runner's single --sut-config; also refused when the mock IdP
+#       port is already busy.
 #
 #   SUT=go    (default) build and start this repository's server
 #   SUT=rust  start the Rust reference; RUST_SUT_BIN must name a prebuilt
@@ -298,23 +300,10 @@ if [ "$mtls" -eq 1 ]; then
 fi
 
 # One scenario tree: the contract's plus this repo's supplementary ones.
+# Operations runs the full contract operations/ tree; drafts are reported by
+# the runner as DEFER and only a stable failure fails the run.
 mkdir -p "$work/scenarios/local"
-if [ "$ops" -eq 1 ]; then
-  # Ratchet: copy ONLY the listed operations scenarios. Every listed file must
-  # exist, or the run fails closed rather than silently passing a smaller set.
-  ratchet="$repo_root/conformance/operations-ratchet.txt"
-  [ -f "$ratchet" ] || { echo "missing $ratchet" >&2; exit 1; }
-  mkdir -p "$work/scenarios/operations"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ''|'#'*) continue ;; esac
-    src="$contract_dir/scenarios/operations/$line"
-    [ -f "$src" ] || { echo "ratcheted scenario missing from pinned contract: $line" >&2; exit 1; }
-    mkdir -p "$work/scenarios/operations/$(dirname "$line")"
-    cp "$src" "$work/scenarios/operations/$line"
-  done <"$ratchet"
-else
-  cp -R "$contract_dir/scenarios/." "$work/scenarios/"
-fi
+cp -R "$contract_dir/scenarios/." "$work/scenarios/"
 cp -R "$repo_root/conformance/scenarios/." "$work/scenarios/local/"
 
 profiles=(core token-lifecycle oidc-basic extended-grants sender-constrained)

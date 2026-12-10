@@ -32,4 +32,17 @@ contract: 22561c277a833b97d0e459e6e7c6ab13ce8ce0c0
 # stable DPoP scenarios of the contract are exercised and pass; the other 28
 # are draft, so this claim does NOT cover nonces, mTLS, ath/key-binding
 # resource scenarios or rate limiting.
-profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained]
+# operations (v0.6): the full 27-scenario operations tree at the pin runs in
+# its own CI step with conformance/sut-config.operations.yaml. All 15 stable
+# scenarios pass (4 health/ready, 1 events-health, 4 metrics, 6 social-login).
+# Draft scenarios are reported, not claimed: passing are
+# runtime/ready-503-when-storage-unhealthy (§7.9 storage-fault, ticket 2) and
+# social-login/callback-success-with-mock-idp (§7.10 mock IdP, ticket 5).
+# Not passing (DEFER) are social-login/post-login-redirect-validated (its
+# {{unsafe_return_to}} variable is unbound by the pinned contract; ticket 5)
+# and all 9 persistence/* drafts, which need a shared durable store in
+# conformance mode (today conformance forces :memory:) — deferred to the
+# proposed epic G-OPS-PERSIST. No reviewed deviation exists: the runner
+# ignores this field and fails a claimed profile on any stable failure.
+deviations: []
+profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations]

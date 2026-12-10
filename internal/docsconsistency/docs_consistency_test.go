@@ -85,13 +85,15 @@ func TestReadmeListsMountedRoutes(t *testing.T) {
 		"/oauth/introspect", "/oauth/revoke", "/oauth/par",
 		"/oauth/logout", "/connect/register", "/connect/register/{id}",
 		"/healthz", "/health", "/ready", "/metrics",
+		"/events/health", "/auth/login/{provider}", "/auth/callback/{provider}",
 	} {
-		if !strings.Contains(server, strings.TrimSuffix(route, "{id}")) &&
-			!strings.Contains(server, "/connect/register/") {
+		base := strings.SplitN(route, "{", 2)[0]
+		if !strings.Contains(server, base) {
 			t.Fatalf("server.go no longer mounts %s; update this test", route)
 		}
 		requireContains(t, "README.md", readme, route)
 	}
+	requireContains(t, "README.md", readme, "/conformance/storage-fault")
 }
 
 // TestConformancePinClaimsMatchSources verifies that neither conformance.yaml
