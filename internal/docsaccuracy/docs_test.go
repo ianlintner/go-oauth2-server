@@ -53,9 +53,15 @@ func TestREADMEClaimsImplementedExtensionsAndMountedRoutes(t *testing.T) {
 		"/health",
 		"/ready",
 		"/metrics",
+		"/events/health",
+		"/auth/login/{provider}",
+		"/auth/callback/{provider}",
+		"/conformance/storage-fault",
 	)
 	requireNotContains(t, "README.md", readme,
 		"JAR, RAR, client assertions (RFC 9101/9396/7523) are not implemented",
+		"operations-ratchet.txt",
+		"ratcheted G-06 harness slice",
 	)
 }
 
@@ -119,6 +125,43 @@ func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 		"Pinned contract: `b762092`",
 		"7 DPoP scenarios below are exercised",
 		"mTLS transport missing",
+	)
+}
+
+func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
+	manifest := readRepoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations]",
+		"deviations: []",
+		"All 15 stable",
+		"9 persistence/* drafts",
+		"G-OPS-PERSIST",
+		"post-login-redirect-validated",
+		"callback-success-with-mock-idp",
+		"ready-503-when-storage-unhealthy",
+		"22561c277a833b97d0e459e6e7c6ab13ce8ce0c0",
+	)
+
+	runner := readRepoFile(t, "scripts/conformance-run.sh")
+	requireContains(t, "scripts/conformance-run.sh", runner,
+		`cp -R "$contract_dir/scenarios/." "$work/scenarios/"`,
+		"Operations runs the full contract operations/ tree",
+	)
+	requireNotContains(t, "scripts/conformance-run.sh", runner,
+		"operations-ratchet.txt", "ratcheted", "Ratchet:",
+	)
+	if _, err := os.Stat(filepath.Join(repoRoot, "conformance/operations-ratchet.txt")); err == nil {
+		t.Error("conformance/operations-ratchet.txt must be removed with the claim")
+	}
+
+	observability := readRepoFile(t, "docs/operations-postgres-observability.md")
+	requireContains(t, "docs/operations-postgres-observability.md", observability,
+		"GET /health", "GET /ready", "GET /metrics", "GET /events/health",
+		"GET /auth/login/{provider}", "GET /auth/callback/{provider}",
+		"POST /conformance/storage-fault", "15 stable scenarios",
+	)
+	requireNotContains(t, "docs/operations-postgres-observability.md", observability,
+		"no stable `operations` profile", "does not claim that profile",
 	)
 }
 
