@@ -41,6 +41,13 @@ func TestSocialLoginRoutes(t *testing.T) {
 		t.Fatal("provider secret leaked into response body")
 	}
 
+	// Every social cookie carries the safe attributes even in dev mode.
+	for _, c := range rec.Result().Cookies() {
+		if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/" {
+			t.Fatalf("social cookie lacks safe attributes: %+v", c)
+		}
+	}
+
 	// Each guard gets its own login: state is single use, so a callback
 	// consumed by one guard cannot be reused by the next scenario.
 	_, cookie := f.login(t)

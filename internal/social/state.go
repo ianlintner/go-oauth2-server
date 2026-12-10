@@ -162,11 +162,22 @@ func (c *Codec) Consume(cookie string) error {
 	return nil
 }
 
-// SafeReturnTo accepts only same-origin absolute paths. Anything else falls
-// back to the default post-login destination.
+// SafeReturnTo accepts only same-origin absolute paths that cannot be
+// reinterpreted as an authority by a browser or proxy. Rejecting percent-
+// encoded separators closes the "/%2fhost" and "/%5chost" redirects.
 func SafeReturnTo(raw string) string {
 	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
-		strings.Contains(raw, `\`) || strings.ContainsAny(raw, "\r\n") {
+		strings.ContainsRune(raw, '\\') {
+		return "/profile"
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "/profile"
+		}
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "/%2f") || strings.HasPrefix(lower, "/%5c") ||
+		strings.Contains(lower, "/%2f") || strings.Contains(lower, "/%5c") {
 		return "/profile"
 	}
 	if u, err := url.Parse(raw); err != nil || u.Scheme != "" || u.Host != "" || u.Fragment != "" {

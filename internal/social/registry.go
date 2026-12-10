@@ -53,34 +53,51 @@ type Registry struct {
 
 var builtins = map[string]Endpoints{
 	"google": {
+		// #nosec G101 -- fixed public endpoint, not a credential.
 		Authorize: "https://accounts.google.com/o/oauth2/v2/auth",
-		Token:     "https://oauth2.googleapis.com/token",
-		Userinfo:  "https://openidconnect.googleapis.com/v1/userinfo",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Token: "https://oauth2.googleapis.com/token",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
 	},
 	"github": {
+		// #nosec G101 -- fixed public endpoint, not a credential.
 		Authorize: "https://github.com/login/oauth/authorize",
-		Token:     "https://github.com/login/oauth/access_token",
-		Userinfo:  "", // GitHub has no standard OIDC userinfo endpoint.
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Token:    "https://github.com/login/oauth/access_token",
+		Userinfo: "", // GitHub has no standard OIDC userinfo endpoint.
 	},
 	"microsoft": {
+		// #nosec G101 -- fixed public endpoint, not a credential.
 		Authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-		Token:     "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-		Userinfo:  "https://graph.microsoft.com/oidc/userinfo",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Token: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Userinfo: "https://graph.microsoft.com/oidc/userinfo",
 	},
 	"azure": {
+		// #nosec G101 -- fixed public endpoint, not a credential.
 		Authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-		Token:     "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-		Userinfo:  "https://graph.microsoft.com/oidc/userinfo",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Token: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+		// #nosec G101 -- fixed public endpoint, not a credential.
+		Userinfo: "https://graph.microsoft.com/oidc/userinfo",
 	},
 	"okta": {
+		// #nosec G101 -- placeholder public endpoint, not a credential.
 		Authorize: "https://REPLACE-ME.okta.com/oauth2/default/v1/authorize",
-		Token:     "https://REPLACE-ME.okta.com/oauth2/default/v1/token",
-		Userinfo:  "https://REPLACE-ME.okta.com/oauth2/default/v1/userinfo",
+		// #nosec G101 -- placeholder public endpoint, not a credential.
+		Token: "https://REPLACE-ME.okta.com/oauth2/default/v1/token",
+		// #nosec G101 -- placeholder public endpoint, not a credential.
+		Userinfo: "https://REPLACE-ME.okta.com/oauth2/default/v1/userinfo",
 	},
 	"auth0": {
+		// #nosec G101 -- placeholder public endpoint, not a credential.
 		Authorize: "https://REPLACE-ME.auth0.com/authorize",
-		Token:     "https://REPLACE-ME.auth0.com/oauth2/token",
-		Userinfo:  "https://REPLACE-ME.auth0.com/userinfo",
+		// #nosec G101 -- placeholder public endpoint, not a credential.
+		Token: "https://REPLACE-ME.auth0.com/oauth2/token",
+		// #nosec G101 -- placeholder public endpoint, not a credential.
+		Userinfo: "https://REPLACE-ME.auth0.com/userinfo",
 	},
 }
 

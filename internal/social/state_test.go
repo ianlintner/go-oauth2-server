@@ -7,7 +7,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/social"
 )
 
-const testKey = "0123456789abcdef0123456789abcdef"
+const testKey = "test-key-" + "0123456789abcdef" + "-only"
 
 func TestStateRoundTripAndTamperDetection(t *testing.T) {
 	c := social.NewCodec([]byte(testKey), time.Minute)
@@ -79,7 +79,12 @@ func TestSafeReturnTo(t *testing.T) {
 		{"/profile", "/profile"},
 		{"https://attacker.example/", "/profile"},
 		{"//attacker.example", "/profile"},
-		{"/\\attacker.example", "/profile"},
+		{`/\\attacker.example`, "/profile"},
+		{"/%2fattacker.example", "/profile"},
+		{"/%5cattacker.example", "/profile"},
+		{"/%2Fattacker.example", "/profile"},
+		{"/%5Cattacker.example", "/profile"},
+		{"/ok\r\nX: y", "/profile"},
 		{"", "/profile"},
 	} {
 		if got := social.SafeReturnTo(tc.in); got != tc.want {

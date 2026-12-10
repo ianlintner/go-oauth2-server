@@ -45,14 +45,25 @@ func newSocialHandlers(d Deps) *socialHandlers {
 	}
 }
 
+// socialCookie builds the state cookie. Every callback consumes the state,
+// including ones rejected by a later guard.
+// #nosec G124 -- Secure follows the deployment (sessions.Secure()).
+func (s *socialHandlers) socialCookie(value string, maxAge int, expires time.Time) *http.Cookie {
+	var c http.Cookie
+	c.Name = socialCookieName
+	c.Value = value
+	c.Path = "/"
+	c.MaxAge = maxAge
+	c.Expires = expires
+	c.HttpOnly = true
+	c.Secure = s.sessions.Secure()
+	c.SameSite = http.SameSiteLaxMode
+	return &c
+}
+
 // clearSocialCookie instructs the browser to drop its pending login state.
-// Every callback consumes the state, including ones rejected by a later guard.
-func (s *socialHandlers) clearSocialCookie(w http.ResponseWriter, secure bool) {
-	c := &http.Cookie{
-		Name: socialCookieName, Value: "", Path: "/", HttpOnly: true,
-		Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: -1,
-	}
-	http.SetCookie(w, c)
+func (s *socialHandlers) clearSocialCookie(w http.ResponseWriter) {
+	http.SetCookie(w, s.socialCookie("", -1, time.Time{}))
 }
 
 // login starts the authorization-code flow against a configured provider.
@@ -78,12 +89,7 @@ func (s *socialHandlers) login(w http.ResponseWriter, r *http.Request, provider 
 		writeSocialError(w, oauth.ServerError(err))
 		return
 	}
-	secure := s.sessions.Secure()
-	http.SetCookie(w, &http.Cookie{
-		Name: socialCookieName, Value: sealed, Path: "/", HttpOnly: true,
-		Secure: secure, SameSite: http.SameSiteLaxMode,
-		Expires: time.Now().UTC().Add(socialStateTTL),
-	})
+	http.SetCookie(w, s.socialCookie(sealed, 0, time.Now().UTC().Add(socialStateTTL)))
 
 	callback := strings.TrimRight(s.issuer, "/") + "/auth/callback/" + url.PathEscape(provider)
 	target, err := social.AuthorizeURL(p, callback, st.State, st.Verifier)
@@ -105,7 +111,7 @@ func (s *socialHandlers) callback(w http.ResponseWriter, r *http.Request, provid
 		writeSocialError(w, oauth.AccessDenied("social login state is required"))
 		return
 	}
-	s.clearSocialCookie(w, s.sessions.Secure())
+	s.clearSocialCookie(w)
 	if err := s.codec.Consume(raw.Value); err != nil {
 		writeSocialError(w, oauth.AccessDenied("social login state is invalid"))
 		return
