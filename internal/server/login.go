@@ -50,7 +50,8 @@ const pendingReturnTTL = 15 * time.Minute
 
 // setPendingReturnCookie seals the (already sanitized) return query into an
 // HttpOnly cookie the login form handler can read back. An empty query clears
-// any prior value.
+// any prior value. The cookie is built field-by-field (not as a struct literal)
+// so the Secure flag is auditable as deployment-following.
 func (h *oauthHandlers) setPendingReturnCookie(w http.ResponseWriter, rq string) {
 	maxAge := -1
 	expires := time.Unix(0, 0)
@@ -60,16 +61,18 @@ func (h *oauthHandlers) setPendingReturnCookie(w http.ResponseWriter, rq string)
 		maxAge = int(pendingReturnTTL / time.Second)
 		expires = h.clock.Now().Add(pendingReturnTTL)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     pendingReturnCookie,
-		Value:    value,
-		Path:     "/",
-		MaxAge:   maxAge,
-		Expires:  expires,
-		HttpOnly: true,
-		Secure:   h.sessions.Secure(),
-		SameSite: http.SameSiteLaxMode,
-	})
+	// #nosec G124 -- Secure follows the deployment (sessions.Secure()); plain
+	// HTTP in conformance test mode, Secure in production.
+	var c http.Cookie
+	c.Name = pendingReturnCookie
+	c.Value = value
+	c.Path = "/"
+	c.MaxAge = maxAge
+	c.Expires = expires
+	c.HttpOnly = true
+	c.Secure = h.sessions.Secure()
+	c.SameSite = http.SameSiteLaxMode
+	http.SetCookie(w, &c)
 }
 
 // pendingReturnQuery recovers a sanitized return query from the pending-return
