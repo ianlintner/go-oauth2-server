@@ -257,11 +257,13 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 }
 
 // withSessionID binds an authorization request to the browser login that
-// authorized it. Only the server-side record id is carried on the code: the
-// cookie secret and public sid are never placed in a redirect or token request.
+// authorized it. Only the server-side record id and the login's auth time are
+// carried on the code: the cookie secret and public sid are never placed in a
+// redirect or token request.
 func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) authcode.AuthRequest {
 	if info, ok := h.sessions.Lookup(r); ok {
 		req.SessionID = info.RecordID
+		req.AuthTime = info.AuthTime
 	}
 	return req
 }
@@ -436,7 +438,7 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 	doc["subject_types_supported"] = []string{"public"}
 	doc["id_token_signing_alg_values_supported"] = []string{"RS256"}
 	doc["scopes_supported"] = []string{"openid", "read"}
-	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce"}
+	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce", "auth_time"}
 	if h.logoutEnabled {
 		doc["end_session_endpoint"] = strings.TrimRight(h.issuer, "/") + "/oauth/logout"
 		// OIDC Front-Channel Logout 1.0 §4 and Back-Channel Logout 1.0 §5.

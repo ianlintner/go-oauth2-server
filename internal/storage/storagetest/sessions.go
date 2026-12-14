@@ -10,7 +10,7 @@ import (
 )
 
 func sampleSession(id, username string) oauth.Session {
-	return oauth.Session{ID: id, Username: username, PublicID: "public-" + id, ExpiresAt: ref.Add(8 * time.Hour)}
+	return oauth.Session{ID: id, Username: username, PublicID: "public-" + id, ExpiresAt: ref.Add(8 * time.Hour), AuthTime: ref}
 }
 
 func testSessions(t *testing.T, f Factory) {
@@ -54,6 +54,26 @@ func testSessions(t *testing.T, f Factory) {
 		}
 		if err := s.Sessions().RecordClient(ctx, "unknown", "client-a", ref); !errors.Is(err, oauth.ErrNotFound) {
 			t.Fatalf("record on unknown session err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("auth time round trips and zero means unknown", func(t *testing.T) {
+		s := newStore(t, f)
+		sess := sampleSession("s1", "alice")
+		sess.AuthTime = ref.Add(-time.Minute)
+		mustNoErr(t, s.Sessions().Create(ctx, sess), "create")
+		got, err := s.Sessions().Get(ctx, "s1")
+		mustNoErr(t, err, "get")
+		if !got.AuthTime.Equal(sess.AuthTime) {
+			t.Fatalf("auth time = %v, want %v", got.AuthTime, sess.AuthTime)
+		}
+		// A session recorded before auth-time tracking (column default 0)
+		// reads back as the zero time, i.e. unknown.
+		mustNoErr(t, s.Sessions().Create(ctx, oauth.Session{ID: "s2", Username: "alice", PublicID: "p2", ExpiresAt: ref.Add(time.Hour)}), "create legacy")
+		got, err = s.Sessions().Get(ctx, "s2")
+		mustNoErr(t, err, "get legacy")
+		if !got.AuthTime.IsZero() {
+			t.Fatalf("legacy auth time = %v, want zero (unknown)", got.AuthTime)
 		}
 	})
 

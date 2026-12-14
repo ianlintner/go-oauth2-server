@@ -252,6 +252,20 @@ func TestSignedCookieWithoutAServerRecordIsRefused(t *testing.T) {
 	}
 }
 
+func TestIssueRecordsAuthTimeFromTheInjectedClock(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	c := issue(t, m, "alice")
+
+	info, ok := m.Lookup(request(c))
+	if !ok {
+		t.Fatal("no session")
+	}
+	if !info.AuthTime.Equal(clk.t) {
+		t.Fatalf("AuthTime = %v, want the injected clock's now %v", info.AuthTime, clk.t)
+	}
+}
+
 func TestCredentialCurrentTracksThePasswordHash(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
 	m := newManager(t, clk, true)

@@ -61,6 +61,10 @@ type Info struct {
 	RecordID string
 	// ClientIDs are the clients that have received tokens under this session.
 	ClientIDs []string
+	// AuthTime is the moment the resource owner authenticated at login, from
+	// the server-side session record. The zero value means unknown (a record
+	// that predates auth-time tracking).
+	AuthTime time.Time
 }
 
 // New returns a Manager. The key must be at least 32 bytes. The store holds
@@ -143,7 +147,7 @@ func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, pa
 	}
 	publicID := b64.EncodeToString(pub)
 	exp := m.clock.Now().Add(TTL)
-	if err := m.store.Create(ctx, oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp}); err != nil {
+	if err := m.store.Create(ctx, oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp, AuthTime: m.clock.Now()}); err != nil {
 		return err
 	}
 	// username is last because it may itself contain the separator.
@@ -221,7 +225,7 @@ func (m *Manager) Lookup(r *http.Request) (Info, bool) {
 	if err != nil {
 		return Info{}, false
 	}
-	return Info{Username: p.username, Credential: p.credential, PublicID: rec.PublicID, RecordID: rec.ID, ClientIDs: rec.ClientIDs}, true
+	return Info{Username: p.username, Credential: p.credential, PublicID: rec.PublicID, RecordID: rec.ID, ClientIDs: rec.ClientIDs, AuthTime: rec.AuthTime}, true
 }
 
 // RecordClient notes that clientID received tokens in the request's live
