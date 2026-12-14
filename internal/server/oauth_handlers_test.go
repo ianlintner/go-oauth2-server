@@ -93,7 +93,7 @@ func newEnvMode(t *testing.T, conformance bool) *handlerEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance}
+	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance, Clock: clk}
 	h := server.New(deps)
 	return &handlerEnv{h: h, store: st, clock: clk, deps: deps, sess: sess}
 }

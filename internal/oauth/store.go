@@ -146,7 +146,7 @@ type AuthorizationCode struct {
 	// login session the code was issued under. The zero value marks a
 	// non-browser grant (or a session that predates auth-time tracking) and
 	// means no auth_time claim. It is never invented at redemption.
-	AuthTime time.Time
+	AuthTime  time.Time
 	ExpiresAt time.Time
 }
 
@@ -239,7 +239,14 @@ type PushedRequest struct {
 	Audience string
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
-	ExpiresAt            time.Time
+	// MaxAge is the validated OIDC Core §3.1.2.1 max_age in seconds, 0 when
+	// the pushed request did not carry one. It is re-checked against the
+	// login session when the request_uri is presented at /oauth/authorize.
+	MaxAge int64
+	// HasMaxAge distinguishes an absent max_age from max_age=0 (re-authenticate
+	// now), both of which leave MaxAge zero.
+	HasMaxAge bool
+	ExpiresAt time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of

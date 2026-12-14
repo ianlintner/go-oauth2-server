@@ -41,6 +41,10 @@ type Deps struct {
 	Sessions *session.Manager
 	Issuer   string
 
+	// Clock supplies the current time to the OAuth handlers for fresh-session
+	// checks (OIDC max_age). Nil defaults to the system clock.
+	Clock oauth.Clock
+
 	// Social is enabled when a provider registry and a user store are wired.
 	// SocialStateKey derives the HMAC that signs the login state cookie; when
 	// at least one provider is configured the state is single use. SocialReplay

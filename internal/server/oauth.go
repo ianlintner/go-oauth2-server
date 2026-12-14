@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
@@ -39,6 +40,7 @@ type oauthHandlers struct {
 	logoutEnabled       bool
 	clients             oauth.ClientRepository
 	logoutNotifier      LogoutNotifier
+	clock               oauth.Clock
 	log                 *slog.Logger
 	metrics             *observability.Metrics // nil: failed-auth counter off
 }
@@ -48,7 +50,10 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg, metrics: d.Metrics}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, clock: d.Clock, log: lg, metrics: d.Metrics}
+	if h.clock == nil {
+		h.clock = oauth.SystemClock{}
+	}
 	newBroadcaster := func() *LogoutBroadcaster {
 		return &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger, HTTPClient: d.LogoutHTTPClient}
 	}
@@ -145,6 +150,20 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	if loggedIn && !fromObject && slices.Contains(prompts, "login") && h.loginEnabled {
 		loggedIn = false
 	}
+	// max_age (OIDC Core §3.1.2.1). A live session whose authentication time
+	// is unknown (zero) or too old must re-authenticate. Unlike prompt=login,
+	// it is enforceable from a request object: the stale session is simply
+	// re-authenticated, and the carried query never re-carries max_age (see
+	// canonicalQuery), so there is no signed-object loop to strip.
+	if loggedIn && req.HasMaxAge {
+		stale := true
+		if info, ok := h.sessions.Lookup(r); ok {
+			stale = h.maxAgeStale(info.AuthTime, req.MaxAge)
+		}
+		if stale {
+			loggedIn = false
+		}
+	}
 	if !loggedIn {
 		// prompt=none must never show a login page: report login_required to
 		// the validated redirect URI with state (OIDC Core §3.1.2.6).
@@ -215,10 +234,31 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
+	// Preview the pushed request without spending it so the max_age bound is
+	// known before the login decision: a stale session must re-authenticate.
+	pre, err := h.svc.PreviewPushed(r.Context(), clientID, requestURI)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	user, loggedIn, err := h.currentUser(r)
 	if err != nil {
 		h.fail(w, r, err)
 		return
+	}
+	// max_age (OIDC Core §3.1.2.1): a session authenticated after the pushed
+	// request actively authenticated during this flow and satisfies the bound
+	// (so a re-presented request_uri after a fresh login never loops at
+	// sub-second granularity, even for max_age=0). Any older session is
+	// checked against the elapsed bound.
+	if loggedIn && pre.HasMaxAge {
+		stale := true
+		if info, ok := h.sessions.Lookup(r); ok {
+			stale = h.maxAgeStalePushed(info.AuthTime, pre.PushedAt, pre.MaxAge)
+		}
+		if stale {
+			loggedIn = false
+		}
 	}
 	if !loggedIn {
 		if !h.loginEnabled {
@@ -231,11 +271,6 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	}
 	// Approval is decided before the request is spent, so the approval detour
 	// does not burn it either.
-	pre, err := h.svc.PreviewPushed(r.Context(), clientID, requestURI)
-	if err != nil {
-		h.fail(w, r, err)
-		return
-	}
 	if err := h.svc.CheckUserScope(user, pre.Scope); err != nil {
 		h.fail(w, r, err)
 		return
@@ -266,6 +301,40 @@ func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) 
 		req.AuthTime = info.AuthTime
 	}
 	return req
+}
+
+// maxAgeStale reports whether a session authenticated at authTime has exceeded
+// the max_age bound at the current time. An unknown (zero) or future authTime
+// is stale (OIDC Core §3.1.2.1: unknown must re-authenticate; a future clock
+// skew still counts as not-yet-proven authentication). The comparison is at
+// whole-second granularity, matching how auth_time is emitted in the id_token
+// (§3.1.2.1 max_age is in seconds), so a login in the current second satisfies
+// max_age=0 instead of always tripping the re-auth loop.
+func (h *oauthHandlers) maxAgeStale(authTime time.Time, maxAge int64) bool {
+	if authTime.IsZero() {
+		return true
+	}
+	now := h.clock.Now()
+	if now.Before(authTime) {
+		return true
+	}
+	elapsed := now.Unix() - authTime.Unix()
+	return elapsed > maxAge
+}
+
+// maxAgeStalePushed is maxAgeStale for a request_uri: a session authenticated
+// after the request was pushed actively authenticated during this flow and
+// satisfies the bound, so a re-presented request_uri after a fresh login never
+// loops at sub-second granularity (even for max_age=0). Any session created at
+// or before the push is checked against the elapsed bound.
+func (h *oauthHandlers) maxAgeStalePushed(authTime, pushedAt time.Time, maxAge int64) bool {
+	if authTime.IsZero() {
+		return true
+	}
+	if authTime.After(pushedAt) {
+		return false
+	}
+	return h.maxAgeStale(authTime, maxAge)
 }
 
 // currentUser resolves the session cookie to a user. A missing, forged,
@@ -336,13 +405,20 @@ func canonicalQuery(p oauth.Params) string {
 			continue
 		}
 		val := p.Get(name)
-		if name == "prompt" {
+		switch name {
+		case "prompt":
 			// prompt=login is one-shot: carrying it would force the user to
 			// authenticate again after every login (OIDC Core §3.1.2.1).
 			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool { return x == "login" }), " ")
 			if val == "" {
 				continue
 			}
+		case "max_age":
+			// max_age is one-shot: the fresh login's auth_time satisfies it
+			// (now - auth_time ≈ 0), and carrying it would force a second
+			// login at second granularity (OIDC Core §3.1.2.1). Ticket 1
+			// always emits auth_time for browser logins, so nothing is lost.
+			continue
 		}
 		v.Set(name, val)
 	}
@@ -354,7 +430,7 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt",
+	"authorization_details", "prompt", "max_age",
 }
 
 // ---- POST /oauth/token ----

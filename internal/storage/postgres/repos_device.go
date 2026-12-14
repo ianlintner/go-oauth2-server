@@ -102,24 +102,33 @@ func (r *deviceRepo) Consume(ctx context.Context, hash string, now time.Time) (o
 
 type pushedRepo struct{ db execer }
 
-const pushedCols = `uri_hash, client_id, redirect_uri, scope, audience, state, code_challenge, nonce, authorization_details, expires_at`
+const pushedCols = `uri_hash, client_id, redirect_uri, scope, audience, state, code_challenge, nonce, authorization_details, max_age, expires_at`
 
 func scanPushed(row *sql.Row) (oauth.PushedRequest, error) {
 	var (
 		p       oauth.PushedRequest
+		maxAge  sql.NullInt64
 		expires int64
 	)
-	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, &p.Audience, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &expires); err != nil {
+	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, &p.Audience, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &maxAge, &expires); err != nil {
 		return oauth.PushedRequest{}, err
+	}
+	if maxAge.Valid {
+		p.MaxAge = maxAge.Int64
+		p.HasMaxAge = true
 	}
 	p.ExpiresAt = fromNanos(expires)
 	return p, nil
 }
 
 func (r *pushedRepo) Create(ctx context.Context, p oauth.PushedRequest) error {
+	var maxAge any
+	if p.HasMaxAge {
+		maxAge = p.MaxAge
+	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO pushed_requests (`+pushedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, p.Audience, p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, nanos(p.ExpiresAt))
+		`INSERT INTO pushed_requests (`+pushedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, p.Audience, p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, maxAge, nanos(p.ExpiresAt))
 	return createErr(err)
 }
 
