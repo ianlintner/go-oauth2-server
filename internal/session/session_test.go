@@ -280,3 +280,57 @@ func TestCredentialCurrentTracksThePasswordHash(t *testing.T) {
 		t.Fatal("session must not match a changed credential")
 	}
 }
+
+func TestReauthProofRoundTripAndTamper(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	notBefore := clk.t
+
+	got, ok := m.VerifyReauthProof(m.ReauthProof(notBefore))
+	if !ok || !got.Equal(notBefore) {
+		t.Fatalf("verified proof = %v ok=%v, want %v", got, ok, notBefore)
+	}
+	// A forged or truncated token never verifies.
+	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof(notBefore) + "x"} {
+		if gt, ok := m.VerifyReauthProof(tok); ok {
+			t.Fatalf("token %q verified to %v, want refused", tok, gt)
+		}
+	}
+	// A proof signed by a different key is refused.
+	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
+	if gt, ok := m.VerifyReauthProof(other.ReauthProof(notBefore)); ok {
+		t.Fatalf("foreign-key proof verified to %v, want refused", gt)
+	}
+}
+
+func TestReauthProofExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	proof := m.ReauthProof(clk.t)
+	// Advance past reauthTTL: the same signed proof is now stale.
+	clk.t = clk.t.Add(16 * time.Minute)
+	if gt, ok := m.VerifyReauthProof(proof); ok {
+		t.Fatalf("stale proof verified to %v, want refused", gt)
+	}
+}
+
+func TestReturnTokenRoundTripAndTamper(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	const rq = "client_id=client-a&max_age=0&scope=openid&_reauth=abc.def"
+
+	got, ok := m.VerifyReturnToken(m.ReturnToken(rq))
+	if !ok || got != rq {
+		t.Fatalf("verified return = %q ok=%v, want %q", got, ok, rq)
+	}
+	for _, tok := range []string{"", "garbage", "a.b", m.ReturnToken(rq) + "x"} {
+		if gt, ok := m.VerifyReturnToken(tok); ok {
+			t.Fatalf("token %q verified to %q, want refused", tok, gt)
+		}
+	}
+	// A token signed by a different key is refused.
+	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
+	if gt, ok := m.VerifyReturnToken(other.ReturnToken(rq)); ok {
+		t.Fatalf("foreign-key return verified to %q, want refused", gt)
+	}
+}

@@ -137,7 +137,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, loggedIn, err := h.currentUser(r)
+	info, user, loggedIn, err := h.currentSession(r)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -150,19 +150,16 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	if loggedIn && !fromObject && slices.Contains(prompts, "login") && h.loginEnabled {
 		loggedIn = false
 	}
-	// max_age (OIDC Core §3.1.2.1). A live session whose authentication time
-	// is unknown (zero) or too old must re-authenticate. Unlike prompt=login,
-	// it is enforceable from a request object: the stale session is simply
-	// re-authenticated, and the carried query never re-carries max_age (see
-	// canonicalQuery), so there is no signed-object loop to strip.
-	if loggedIn && req.HasMaxAge {
-		stale := true
-		if info, ok := h.sessions.Lookup(r); ok {
-			stale = h.maxAgeStale(info.AuthTime, req.MaxAge)
-		}
-		if stale {
-			loggedIn = false
-		}
+	// max_age (OIDC Core §3.1.2.1). Re-authenticate a session whose auth time
+	// is unknown (zero), in the future, older than max_age, or — because
+	// max_age=0 is equivalent to prompt=login — any session that was not
+	// authenticated within this flow (bound by a signed re-authentication
+	// proof carried through the login round trip). The re-auth demand is
+	// signed into the return query so the post-login continuation is not
+	// mistaken for a fresh pre-existing session.
+	reauth := h.reauthNotBefore(p.Get(reauthParam))
+	if loggedIn && req.HasMaxAge && h.maxAgeReauthRequired(info.AuthTime, req.MaxAge, reauth, !reauth.IsZero()) {
+		loggedIn = false
 	}
 	if !loggedIn {
 		// prompt=none must never show a login page: report login_required to
@@ -176,8 +173,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 				oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
-		w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(canonicalQuery(p)))
-		w.WriteHeader(http.StatusFound)
+		h.redirectToLogin(w, p, req.HasMaxAge)
 		return
 	}
 
@@ -191,7 +187,9 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
+	req.SessionID = info.RecordID
+	req.AuthTime = info.AuthTime
+	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -241,32 +239,34 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	user, loggedIn, err := h.currentUser(r)
+	info, user, loggedIn, err := h.currentSession(r)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	// max_age (OIDC Core §3.1.2.1): a session authenticated after the pushed
-	// request actively authenticated during this flow and satisfies the bound
-	// (so a re-presented request_uri after a fresh login never loops at
-	// sub-second granularity, even for max_age=0). Any older session is
-	// checked against the elapsed bound.
-	if loggedIn && pre.HasMaxAge {
-		stale := true
-		if info, ok := h.sessions.Lookup(r); ok {
-			stale = h.maxAgeStalePushed(info.AuthTime, pre.PushedAt, pre.MaxAge)
-		}
-		if stale {
-			loggedIn = false
-		}
+	// max_age (OIDC Core §3.1.2.1): enforce the elapsed bound against the
+	// session's auth time exactly as the front channel does, and bind a fresh
+	// login to this flow with the same signed re-authentication proof. Push
+	// time alone never satisfies max_age (a session created after the push but
+	// unrelated to this flow is still subject to the elapsed bound).
+	reauth := h.reauthNotBefore(p.Get(reauthParam))
+	if loggedIn && pre.HasMaxAge && h.maxAgeReauthRequired(info.AuthTime, pre.MaxAge, reauth, !reauth.IsZero()) {
+		loggedIn = false
 	}
 	if !loggedIn {
+		// prompt=none must never lead to an interactive login: report
+		// login_required to the pushed request's (now-trusted) redirect URI
+		// with state and iss (OIDC Core §3.1.2.6). The pushed prompt is
+		// preserved end-to-end so it is honoured here.
+		if slices.Contains(strings.Fields(pre.Prompt), "none") {
+			h.redirectError(w, r, pre.RedirectURI, pre.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
+			return
+		}
 		if !h.loginEnabled {
 			h.fail(w, r, oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
-		w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode()))
-		w.WriteHeader(http.StatusFound)
+		h.redirectToLogin(w, p, pre.HasMaxAge)
 		return
 	}
 	// Approval is decided before the request is spent, so the approval detour
@@ -283,7 +283,9 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
+	req.SessionID = info.RecordID
+	req.AuthTime = info.AuthTime
+	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.State, err)
 		return
@@ -291,71 +293,107 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	h.redirect(w, req.RedirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
 }
 
-// withSessionID binds an authorization request to the browser login that
-// authorized it. Only the server-side record id and the login's auth time are
-// carried on the code: the cookie secret and public sid are never placed in a
-// redirect or token request.
-func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) authcode.AuthRequest {
-	if info, ok := h.sessions.Lookup(r); ok {
-		req.SessionID = info.RecordID
-		req.AuthTime = info.AuthTime
-	}
-	return req
-}
-
-// maxAgeStale reports whether a session authenticated at authTime has exceeded
-// the max_age bound at the current time. An unknown (zero) or future authTime
-// is stale (OIDC Core §3.1.2.1: unknown must re-authenticate; a future clock
-// skew still counts as not-yet-proven authentication). The comparison is at
-// whole-second granularity, matching how auth_time is emitted in the id_token
-// (§3.1.2.1 max_age is in seconds), so a login in the current second satisfies
-// max_age=0 instead of always tripping the re-auth loop.
-func (h *oauthHandlers) maxAgeStale(authTime time.Time, maxAge int64) bool {
-	if authTime.IsZero() {
-		return true
-	}
-	now := h.clock.Now()
-	if now.Before(authTime) {
-		return true
-	}
-	elapsed := now.Unix() - authTime.Unix()
-	return elapsed > maxAge
-}
-
-// maxAgeStalePushed is maxAgeStale for a request_uri: a session authenticated
-// after the request was pushed actively authenticated during this flow and
-// satisfies the bound, so a re-presented request_uri after a fresh login never
-// loops at sub-second granularity (even for max_age=0). Any session created at
-// or before the push is checked against the elapsed bound.
-func (h *oauthHandlers) maxAgeStalePushed(authTime, pushedAt time.Time, maxAge int64) bool {
-	if authTime.IsZero() {
-		return true
-	}
-	if authTime.After(pushedAt) {
-		return false
-	}
-	return h.maxAgeStale(authTime, maxAge)
-}
-
-// currentUser resolves the session cookie to a user. A missing, forged,
-// expired, revoked, stale (user deleted) or credential-superseded (password
-// changed since login) session is simply "not logged in".
-func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err error) {
-	info, ok := h.sessions.Lookup(r)
+// currentSession resolves the request to its live session info and user. A
+// missing, forged, expired, revoked, stale (user deleted) or
+// credential-superseded (password changed since login) session is simply "not
+// logged in". The returned Info is the single authoritative lookup: callers
+// carry its RecordID/AuthTime onto the code and never re-lookup, so a
+// transient store failure after here cannot silently degrade to a sessionless
+// (auth_time-less) code.
+func (h *oauthHandlers) currentSession(r *http.Request) (info session.Info, u oauth.User, ok bool, err error) {
+	info, ok = h.sessions.Lookup(r)
 	if !ok {
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	}
 	u, err = h.svc.UserByUsername(r.Context(), info.Username)
 	switch {
 	case errors.Is(err, authcode.ErrInvalidCredentials):
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	case err != nil:
-		return oauth.User{}, false, err
+		return session.Info{}, oauth.User{}, false, err
 	}
 	if !h.sessions.CredentialCurrent(info, u.PasswordHash) {
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	}
-	return u, true, nil
+	return info, u, true, nil
+}
+
+// currentUser resolves the session cookie to a user (the session Info is
+// discarded; use currentSession where AuthTime/RecordID are needed).
+func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err error) {
+	_, u, ok, err = h.currentSession(r)
+	return u, ok, err
+}
+
+// reauthParam carries a signed re-authentication proof through the login round
+// trip. It is an internal parameter (never part of any OAuth contract) whose
+// only effect is to let the post-login authorization request recognise the
+// login it just demanded; an absent, forged or stale value simply falls back
+// to the ordinary max_age elapsed check.
+const reauthParam = "_reauth"
+
+// reauthNotBefore verifies the re-authentication proof carried on a request
+// and returns its notBefore bound, or the zero time when absent/invalid.
+func (h *oauthHandlers) reauthNotBefore(token string) time.Time {
+	t, ok := h.sessions.VerifyReauthProof(token)
+	if !ok {
+		return time.Time{}
+	}
+	return t
+}
+
+// maxAgeReauthRequired reports whether a session authenticated at authTime must
+// re-authenticate for a max_age request (OIDC Core §3.1.2.1). hadReauth
+// reports that the request carried a valid re-authentication proof. Re-auth is
+// required when:
+//   - authTime is unknown (zero) — the record predates auth-time tracking;
+//   - authTime is in the future — clock skew, still unproven;
+//   - max_age=0 (equivalent to prompt=login) — unless the session was
+//     authenticated within this flow, bound by the signed proof; or
+//   - elapsed seconds exceed max_age.
+func (h *oauthHandlers) maxAgeReauthRequired(authTime time.Time, maxAge int64, reauth time.Time, hadReauth bool) bool {
+	if authTime.IsZero() {
+		return true
+	}
+	now := h.clock.Now()
+	if authTime.After(now) {
+		return true
+	}
+	// A session authenticated at or after the re-authentication this flow
+	// demanded is the active re-authentication: it satisfies the bound even at
+	// max_age=0, where the second-granularity elapsed comparison would
+	// otherwise keep tripping the login detour.
+	if hadReauth && !authTime.Before(reauth) {
+		return false
+	}
+	if maxAge == 0 {
+		// max_age=0 ≡ prompt=login: without a verified in-flow re-authentication
+		// a pre-existing session must re-authenticate regardless of age.
+		return true
+	}
+	return now.Unix()-authTime.Unix() > maxAge
+}
+
+// redirectToLogin sends the browser to the login form carrying the request.
+// When the request demanded max_age the freshly-completed login must be
+// recognised as the re-authentication, so a signed proof is minted now and
+// appended to the carried query. The carried query is also sealed into a
+// short-lived cookie: non-browser clients (the conformance runner) post
+// credentials to the login form without echoing the return_query field, so the
+// login handler recovers it from this cookie to direct the post-login
+// authorization continuation.
+func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, p oauth.Params, hasMaxAge bool) {
+	rq := canonicalQuery(p)
+	if hasMaxAge {
+		proof := h.sessions.ReauthProof(h.clock.Now())
+		if rq != "" {
+			rq += "&"
+		}
+		rq += reauthParam + "=" + url.QueryEscape(proof)
+	}
+	h.setPendingReturnCookie(w, rq)
+	w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(rq))
+	w.WriteHeader(http.StatusFound)
 }
 
 // redirectError delivers an error to the validated redirect URI. state is
@@ -413,12 +451,6 @@ func canonicalQuery(p oauth.Params) string {
 			if val == "" {
 				continue
 			}
-		case "max_age":
-			// max_age is one-shot: the fresh login's auth_time satisfies it
-			// (now - auth_time ≈ 0), and carrying it would force a second
-			// login at second granularity (OIDC Core §3.1.2.1). Ticket 1
-			// always emits auth_time for browser logins, so nothing is lost.
-			continue
 		}
 		v.Set(name, val)
 	}
@@ -426,11 +458,15 @@ func canonicalQuery(p oauth.Params) string {
 }
 
 // authorizeParamNames is the set of authorization request parameters this
-// server understands; anything else is not carried across the login.
+// server understands; anything else is not carried across the login. max_age
+// is deliberately carried (not stripped): the freshness requirement must
+// survive the round trip so a replayed query cannot mint a token for a stale
+// session, and a signed re-authentication proof (reauthParam) marks the
+// continuation that the fresh login satisfies it.
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt", "max_age",
+	"authorization_details", "prompt", "max_age", reauthParam,
 }
 
 // ---- POST /oauth/token ----

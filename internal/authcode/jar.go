@@ -155,6 +155,9 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 		case string:
 			m[name] = val
 		case float64:
+			// A JSON number whose integer value is a whole second (e.g.
+			// max_age) is formatted without a fractional part; a fractional
+			// number keeps its digits and is rejected downstream.
 			m[name] = strconv.FormatFloat(val, 'f', -1, 64)
 		case []any, map[string]any:
 			// authorization_details (RFC 9396 §3) and claims are JSON
@@ -164,6 +167,11 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 				return oauth.Params{}, oauth.ServerError(err)
 			}
 			m[name] = string(raw)
+		default:
+			// A boolean (e.g. max_age: true) or null is not a valid string
+			// encoding of any authorization request parameter: refuse it
+			// rather than silently dropping the claim.
+			return oauth.Params{}, bad("request object claim "+name+" is not a string")
 		}
 	}
 	m["client_id"] = c.ID

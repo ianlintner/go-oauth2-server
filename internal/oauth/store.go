@@ -239,6 +239,9 @@ type PushedRequest struct {
 	Audience string
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
+	// Prompt is the raw, validated prompt value, carried so prompt=none can be
+	// honoured (login_required) instead of an interactive login.
+	Prompt string
 	// MaxAge is the validated OIDC Core §3.1.2.1 max_age in seconds, 0 when
 	// the pushed request did not carry one. It is re-checked against the
 	// login session when the request_uri is presented at /oauth/authorize.

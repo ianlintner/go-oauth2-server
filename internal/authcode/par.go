@@ -77,6 +77,7 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 		CodeChallenge:        req.CodeChallenge,
 		Nonce:                req.Nonce,
 		AuthorizationDetails: req.AuthorizationDetails,
+		Prompt:               req.Prompt,
 		MaxAge:               req.MaxAge,
 		HasMaxAge:            req.HasMaxAge,
 		ExpiresAt:            s.clock.Now().Add(DefaultPushedRequestTTL),
@@ -112,7 +113,7 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	case err != nil:
 		return AuthRequest{}, oauth.ServerError(err)
 	}
-	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge, PushedAt: rec.ExpiresAt.Add(-DefaultPushedRequestTTL)}, nil
+	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge}, nil
 }
 
 func (s *Service) loadPushed(ctx context.Context, clientID, requestURI string) (oauth.PushedRequest, error) {
@@ -170,7 +171,6 @@ func (s *Service) RedeemPushed(ctx context.Context, clientID, requestURI string)
 	return AuthRequest{
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
-		AuthorizationDetails: rec.AuthorizationDetails, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
-		PushedAt: rec.ExpiresAt.Add(-DefaultPushedRequestTTL),
+		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
 	}, nil
 }

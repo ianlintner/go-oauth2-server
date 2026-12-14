@@ -124,6 +124,84 @@ func (m *Manager) CredentialCurrent(info Info, passwordHash string) bool {
 	return hmac.Equal([]byte(info.Credential), []byte(m.credentialTag(passwordHash)))
 }
 
+// reauthTTL bounds how long a re-authentication proof stays honourable. The
+// proof is minted when the authorization endpoint sends the browser to log in
+// and consumed on the very next authorization request, so this window only has
+// to cover that round trip. It exists so a replayed (or captured) proof cannot
+// fast-track a session from a later, unrelated login: outside the window the
+// ordinary max_age elapsed check is enforced.
+const reauthTTL = 15 * time.Minute
+
+// ReauthProof returns a signed token recording that the resource owner must
+// re-authenticate at or after notBefore. The authorization endpoint places it
+// in the login return query so the post-login authorization request can
+// recognise the login as the re-authentication it just demanded (OIDC Core
+// §3.1.2.1 max_age) instead of looping on a fresh session.
+func (m *Manager) ReauthProof(notBefore time.Time) string {
+	payload := b64.EncodeToString([]byte(strconv.FormatInt(notBefore.Unix(), 10)))
+	return payload + "." + m.sign("reauth|" + payload)
+}
+
+// VerifyReauthProof reports the notBefore a ReauthProof token bound, or false
+// when the token is absent, malformed, forged or older than reauthTTL.
+func (m *Manager) VerifyReauthProof(token string) (time.Time, bool) {
+	if token == "" {
+		return time.Time{}, false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return time.Time{}, false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("reauth|"+payload))) {
+		return time.Time{}, false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return time.Time{}, false
+	}
+	sec, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || sec < 0 {
+		return time.Time{}, false
+	}
+	notBefore := time.Unix(sec, 0)
+	if m.clock.Now().Sub(notBefore) > reauthTTL {
+		return time.Time{}, false
+	}
+	return notBefore, true
+}
+
+// ReturnToken seals a post-login return query into a short-lived opaque token
+// that the login form can echo back without the runner ever posting the query
+// itself. It is minted when the authorize endpoint sends the browser to log in
+// and consumed by the login submit; the payload is the canonical, already
+// sanitized authorization query, so it is not user input that can steer a
+// redirect off-site (the login handler redirects to the fixed /oauth/authorize
+// path regardless).
+func (m *Manager) ReturnToken(returnQuery string) string {
+	payload := b64.EncodeToString([]byte(returnQuery))
+	return payload + "." + m.sign("return|" + payload)
+}
+
+// VerifyReturnToken validates a ReturnToken and returns its payload, or false
+// when the token is absent, malformed, forged or older than reauthTTL.
+func (m *Manager) VerifyReturnToken(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return "", false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("return|"+payload))) {
+		return "", false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
 // recordID is the stored form of a session identifier: only a hash is kept,
 // so a database read does not yield usable cookies.
 func recordID(sid string) string {

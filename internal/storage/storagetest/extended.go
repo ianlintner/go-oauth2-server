@@ -20,7 +20,7 @@ func sampleDevice(dh, uh string) oauth.DeviceCode {
 func samplePushed(h string) oauth.PushedRequest {
 	return oauth.PushedRequest{
 		URIHash: h, ClientID: "client-a", RedirectURI: "https://client.example/callback",
-		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", AuthorizationDetails: `[{"type":"openid"}]`, MaxAge: 3600, HasMaxAge: true, ExpiresAt: ref.Add(time.Minute),
+		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", AuthorizationDetails: `[{"type":"openid"}]`, Prompt: "none", MaxAge: 3600, HasMaxAge: true, ExpiresAt: ref.Add(time.Minute),
 	}
 }
 
@@ -161,7 +161,7 @@ func testPushedRequests(t *testing.T, f Factory) {
 		mustNoErr(t, err, "get")
 		if got.ClientID != want.ClientID || got.RedirectURI != want.RedirectURI || got.Scope != want.Scope ||
 			got.State != want.State || got.CodeChallenge != want.CodeChallenge || got.Nonce != want.Nonce ||
-			got.AuthorizationDetails != want.AuthorizationDetails || got.MaxAge != want.MaxAge || got.HasMaxAge != want.HasMaxAge || !got.ExpiresAt.Equal(want.ExpiresAt) {
+			got.AuthorizationDetails != want.AuthorizationDetails || got.Prompt != want.Prompt || got.MaxAge != want.MaxAge || got.HasMaxAge != want.HasMaxAge || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("mismatch: %+v", got)
 		}
 	})

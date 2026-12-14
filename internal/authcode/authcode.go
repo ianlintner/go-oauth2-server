@@ -270,11 +270,10 @@ type AuthRequest struct {
 	// HasMaxAge distinguishes an absent max_age from max_age=0 (re-authenticate
 	// now): both leave MaxAge zero but only the latter sets HasMaxAge.
 	HasMaxAge bool
-	// PushedAt is the time the RFC 9126 request was pushed (only set for a
-	// request resolved from request_uri); the zero value for every other
-	// request. A login that occurred strictly after it satisfies max_age, so a
-	// re-presented request_uri after a fresh login never loops.
-	PushedAt time.Time
+	// Prompt is the raw, validated space-delimited prompt value, carried so
+	// the authorize endpoint can honour prompt=none (login_required) on a
+	// pushed request without showing an interactive login.
+	Prompt string
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -395,7 +394,7 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
-		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet,
+		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: p.Get("prompt"),
 	}, nil
 }
 
@@ -411,11 +410,17 @@ func parseMaxAge(p oauth.Params) (int64, bool, error) {
 	if raw == "" {
 		return 0, false, nil
 	}
+	// OIDC Core §3.1.2.1 defines max_age as a non-negative integer. strconv
+	// accepts a leading sign (ParseInt("+3600") and ParseInt("-0") both
+	// succeed); the grammar here is strictly ASCII decimal digits, so reject
+	// any non-digit up front rather than accepting an encoded sign.
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false, oauth.InvalidRequest("max_age must be a non-negative integer")
+		}
+	}
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return 0, false, oauth.InvalidRequest("max_age must be a non-negative integer")
-	}
-	if v < 0 {
 		return 0, false, oauth.InvalidRequest("max_age must be a non-negative integer")
 	}
 	if v > maxMaxAge {
