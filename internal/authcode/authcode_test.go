@@ -329,6 +329,54 @@ func TestIssueCodeStoresOnlyAHashBoundToTheRequest(t *testing.T) {
 	}
 }
 
+func TestIssueCodePersistsAuthTimeFromTheRequest(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	sessionID := "session-1"
+	if err := e.store.Sessions().Create(ctx, oauth.Session{
+		ID: sessionID, PublicID: "public-sid", Username: "alice", ExpiresAt: e.clock.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	login := time.Unix(1_700_000_000, 0).UTC()
+
+	p := params(t, "response_type", "code", "client_id", "client-a", "redirect_uri", callback,
+		"code_challenge", challenge, "code_challenge_method", "S256")
+	client, err := e.store.Clients().Get(ctx, "client-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := e.svc.ValidateRequest(client, callback, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SessionID = sessionID
+	req.AuthTime = login
+	code, err := e.svc.IssueCode(ctx, req, e.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(code))
+	rec, err := e.store.AuthCodes().Consume(ctx, hex.EncodeToString(sum[:]), e.clock.Now())
+	if err != nil {
+		t.Fatalf("hash lookup: %v", err)
+	}
+	if !rec.AuthTime.Equal(login) {
+		t.Fatalf("auth time = %v, want %v", rec.AuthTime, login)
+	}
+
+	// A sessionless code carries no auth time.
+	code = e.issue(t, "client-a", callback)
+	sum = sha256.Sum256([]byte(code))
+	rec, err = e.store.AuthCodes().Consume(ctx, hex.EncodeToString(sum[:]), e.clock.Now())
+	if err != nil {
+		t.Fatalf("hash lookup (sessionless): %v", err)
+	}
+	if !rec.AuthTime.IsZero() {
+		t.Fatalf("sessionless auth time = %v, want zero", rec.AuthTime)
+	}
+}
+
 // ---- token endpoint: authorization_code ----
 
 func codeParams(t *testing.T, c string, extra ...string) oauth.Params {

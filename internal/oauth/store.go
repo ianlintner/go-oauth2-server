@@ -142,6 +142,11 @@ type AuthorizationCode struct {
 	// SessionID binds the code to the login session that authorized it (the
 	// stored record id, not the cookie secret or the public sid).
 	SessionID string
+	// AuthTime is the resource owner's authentication time copied from the
+	// login session the code was issued under. The zero value marks a
+	// non-browser grant (or a session that predates auth-time tracking) and
+	// means no auth_time claim. It is never invented at redemption.
+	AuthTime time.Time
 	ExpiresAt time.Time
 }
 
@@ -345,6 +350,11 @@ type Session struct {
 	Username  string
 	ClientIDs []string
 	ExpiresAt time.Time
+	// AuthTime is the moment the resource owner actually authenticated (the
+	// injected clock's "now" at successful login). It is carried into the
+	// id_token as the auth_time claim (OIDC Core 1.0 §2, §3.1.2.1). The zero
+	// value marks a session that predates auth-time tracking, i.e. unknown.
+	AuthTime time.Time
 }
 
 // SessionRepository stores resource-owner login sessions so the server, not
