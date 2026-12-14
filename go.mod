@@ -1,6 +1,6 @@
 module github.com/ianlintner/go-oauth2-server
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/go-jose/go-jose/v4 v4.1.9
