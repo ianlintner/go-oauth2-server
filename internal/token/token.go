@@ -772,6 +772,11 @@ type IDTokenParams struct {
 	// SessionID is the public OIDC sid of the login session; included as the
 	// sid claim when non-empty (OIDC Core 2, Front/Back-Channel Logout).
 	SessionID string
+	// AuthTime is the resource owner's authentication time (Unix seconds);
+	// included as the auth_time claim when non-zero (OIDC Core §2, §3.1.2.1).
+	// A zero value (non-browser grant, or a session that predates tracking)
+	// means no claim — never invent a value.
+	AuthTime time.Time
 }
 
 // IssueIDToken signs an OIDC Core 2 id_token: iss, sub, aud, iat, exp and,
@@ -796,6 +801,9 @@ func (s *Service) IssueIDToken(ctx context.Context, p IDTokenParams) (string, er
 	}
 	if p.SessionID != "" {
 		claims["sid"] = p.SessionID
+	}
+	if !p.AuthTime.IsZero() {
+		claims["auth_time"] = p.AuthTime.Unix()
 	}
 	idt, err := s.idSigner.Sign(ctx, claims)
 	if err != nil {

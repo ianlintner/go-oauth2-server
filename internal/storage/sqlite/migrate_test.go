@@ -36,8 +36,8 @@ func TestMigrateAppliesEmbeddedSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 19 {
-		t.Fatalf("schema_migrations rows = %d, want 19 (re-open must not re-apply)", n)
+	if n != 20 {
+		t.Fatalf("schema_migrations rows = %d, want 20 (re-open must not re-apply)", n)
 	}
 	for _, table := range []string{"clients", "users", "auth_codes", "refresh_tokens", "refresh_families", "access_tokens", "device_codes", "pushed_requests", "dpop_replay", "approvals", "sessions", "session_clients", "revoked_grants", "trusted_issuers", "jwt_replays"} {
 		var name string
@@ -159,5 +159,42 @@ func TestFamilyAgeMigrationBackfillsExistingFamilies(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: family_created_at = %d, want %d", hash, got, want)
 		}
+	}
+}
+
+// TestAuthTimeMigrationKeepsPreExistingSessionsReadable asserts a session row
+// written before auth_time existed still loads after the migration with a zero
+// auth time (unknown), rather than failing or inventing one.
+func TestAuthTimeMigrationKeepsPreExistingSessionsReadable(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
+	ctx := context.Background()
+	sub, err := fs.Sub(embeddedMigrations, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeAuthTime := fstest.MapFS{}
+	entries, _ := fs.ReadDir(sub, ".")
+	for _, ent := range entries {
+		if ent.Name() < "0020" {
+			b, _ := fs.ReadFile(sub, ent.Name())
+			beforeAuthTime["migrations/"+ent.Name()] = &fstest.MapFile{Data: b}
+		}
+	}
+	if err := migrate(ctx, db, beforeAuthTime, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	// A pre-auth_time session row: only the columns that existed before 0020.
+	if _, err := db.Exec(`INSERT INTO sessions (id, public_sid, username, expires_at) VALUES ('s1', 'pub', 'alice', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, embeddedMigrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	var authTime int64
+	if err := db.QueryRow(`SELECT auth_time FROM sessions WHERE id = 's1'`).Scan(&authTime); err != nil {
+		t.Fatal(err)
+	}
+	if authTime != 0 {
+		t.Fatalf("pre-existing session auth_time = %d, want 0 (unknown)", authTime)
 	}
 }

@@ -250,6 +250,11 @@ type AuthRequest struct {
 	// granted under, "" for a non-browser grant. It binds the code to the
 	// session for public sid and RP-notification bookkeeping.
 	SessionID string
+	// AuthTime is the resource owner's authentication time (from the login
+	// session) when the authorization is granted under a browser session; the
+	// zero value for a non-browser grant. It is persisted on the code and
+	// emitted as the id_token auth_time claim at redemption.
+	AuthTime time.Time
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -396,6 +401,7 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		Audience:             req.Audience,
 		AuthorizationDetails: req.AuthorizationDetails,
 		SessionID:            req.SessionID,
+		AuthTime:             req.AuthTime,
 		ExpiresAt:            s.clock.Now().Add(s.codeTTL),
 	}
 	if err := s.store.AuthCodes().Create(ctx, rec); err != nil {
@@ -579,7 +585,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	// granted scope includes openid. A code issued under a browser session
 	// carries its public sid, so the RP can later correlate logout requests.
 	if s.tokens != nil && hasScope(rec.Scope, "openid") {
-		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID})
+		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID, AuthTime: rec.AuthTime})
 		if err != nil {
 			return TokenResponse{}, err
 		}
