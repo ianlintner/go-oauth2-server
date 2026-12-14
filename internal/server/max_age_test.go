@@ -170,11 +170,21 @@ func TestAuthorizeMaxAgeStaleSessionReauthenticates(t *testing.T) {
 		t.Fatalf("replay of the carried query with a stale cookie = %q, want another login detour", got)
 	}
 
-	// Re-login (a new session) and carry the request through to a code whose
-	// auth_time is the NEW login time.
-	c2 := e.login(t)
+	// Re-login through the login round trip (posting credentials with the
+	// pending-return cookie the authorize endpoint set) and follow the
+	// redirect back: the freshly-bound session satisfies the request and the
+	// code's auth_time is the NEW login time.
+	pendingCookie := cookieFromResponse(t, rec)
+	login := e.postForm("/auth/login", url.Values{"username": {"alice"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %q", login.Code, login.Body.String())
+	}
 	newLoginTime := e.clock.t
-	rec = e.get("/oauth/authorize?"+rq, cookie(c2))
+	if newLoginTime.Equal(loginTime) {
+		t.Fatal("re-login did not advance the injected clock")
+	}
+	back := location(t, login)
+	rec = e.get(back.String(), cookie(cookieFromResponse(t, login)))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("carried authorize = %d %q", rec.Code, rec.Body.String())
 	}
@@ -182,9 +192,6 @@ func TestAuthorizeMaxAgeStaleSessionReauthenticates(t *testing.T) {
 	code := got.Query().Get("code")
 	if !strings.HasPrefix(got.String(), callback+"?") || code == "" {
 		t.Fatalf("carried request Location = %q, want a code", got)
-	}
-	if newLoginTime.Equal(loginTime) {
-		t.Fatal("re-login did not advance the injected clock")
 	}
 	if gotAt := e.redeemAuthTime(t, code); gotAt != newLoginTime.Unix() {
 		t.Fatalf("auth_time = %d, want NEW login time %d", gotAt, newLoginTime.Unix())
@@ -272,10 +279,15 @@ func TestAuthorizeMaxAgeZeroForcesReauthOfExistingSession(t *testing.T) {
 	if rq == "" || !strings.Contains(rq, "max_age=0") || !strings.Contains(rq, "_reauth=") {
 		t.Fatalf("return_query = %q, want max_age=0 and _reauth carried", rq)
 	}
-	// A fresh login completes the re-authentication and issues a code.
-	c2 := e.login(t)
-	e.clock.t = e.clock.t.Add(time.Second) // cross a second boundary: still fine (proof).
-	rec = e.get("/oauth/authorize?"+rq, cookie(c2))
+	// A fresh login through the login round trip binds the demand to this new
+	// session; the carried request then issues a code.
+	pendingCookie := cookieFromResponse(t, rec)
+	login := e.postForm("/auth/login", url.Values{"username": {"alice"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %q", login.Code, login.Body.String())
+	}
+	back := location(t, login)
+	rec = e.get(back.String(), cookie(cookieFromResponse(t, login)))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("carried authorize = %d %q", rec.Code, rec.Body.String())
 	}
@@ -387,10 +399,15 @@ func TestAuthorizePushedMaxAgeRoundTrip(t *testing.T) {
 		t.Fatalf("return_query = %q, want request_uri and _reauth preserved", rq)
 	}
 
-	// Fresh login satisfies the pushed max_age: the request_uri is
-	// re-presented after login and redeems into a code.
-	c2 := e.login(t)
-	rec = e.get("/oauth/authorize?"+rq, cookie(c2))
+	// Fresh login through the login round trip binds the demand to this new
+	// session: the request_uri is re-presented after login and redeems a code.
+	pendingCookie := cookieFromResponse(t, rec)
+	login := e.postForm("/auth/login", url.Values{"username": {"alice"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %s", login.Code, login.Body.String())
+	}
+	back := location(t, login)
+	rec = e.get(back.String(), cookie(cookieFromResponse(t, login)))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("carried authorize = %d %s", rec.Code, rec.Body.String())
 	}
@@ -424,5 +441,132 @@ func TestAuthorizePushedMaxAgePromptNoneLoginRequired(t *testing.T) {
 		loc.Query().Get("state") != "s-par" ||
 		loc.Query().Get("iss") == "" {
 		t.Fatalf("Location = %q, want callback with error=login_required, state and iss", loc)
+	}
+}
+
+// A positive max_age is re-checked at issuance, not only at the login: a
+// session that goes stale while the resource owner dallies on the consent page
+// must re-authenticate instead of minting a code whose auth_time is already
+// past the bound.
+func TestAuthorizeMaxAgeRechecksAfterConsentDelay(t *testing.T) {
+	e := newMaxAuthEnv(t)
+	// An unapproved user so the request detours to consent.
+	c := e.newUser(t, "user-2", "bob")
+	q := authQuery("client-a", callback, map[string]string{"max_age": "5", "scope": "openid"})
+
+	// Fresh session satisfies the bound; the missing approval sends us to
+	// consent instead of a code.
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	loc := location(t, rec)
+	if loc.Path != "/auth/consent" {
+		t.Fatalf("Location = %q, want the consent page", loc)
+	}
+
+	// The resource owner waits long enough to outlive max_age=5.
+	e.clock.t = e.clock.t.Add(10 * time.Second)
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d", page.Code)
+	}
+	f := consentFields(t, page.Body.String())
+	f.Set("decision", "approve")
+	approved := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if approved.Code != http.StatusFound {
+		t.Fatalf("approve = %d %q", approved.Code, approved.Body.String())
+	}
+	// The post-consent authorize must re-authenticate: the session is now
+	// older than max_age, so it goes back to login, never to a code.
+	back := e.get(location(t, approved).String(), cookie(c))
+	if back.Code != http.StatusFound {
+		t.Fatalf("post-consent authorize = %d %q", back.Code, back.Body.String())
+	}
+	if got := location(t, back); got.Path != "/auth/login" || strings.Contains(got.String(), "code=") {
+		t.Fatalf("post-consent Location = %q, want a login detour (stale), never a code", got)
+	}
+}
+
+// prompt=none with a fresh session but no stored approval must not show the
+// consent page: it reports consent_required to the validated redirect URI.
+func TestAuthorizeMaxAgePromptNoneMissingApprovalConsentRequired(t *testing.T) {
+	e := newHandlerEnv(t)
+	c := e.newUser(t, "user-2", "bob")
+	rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{
+		"max_age": "3600", "prompt": "none", "state": "s-none-consent",
+	}), cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	loc := location(t, rec)
+	if !strings.HasPrefix(loc.String(), callback+"?") ||
+		loc.Query().Get("error") != "consent_required" ||
+		loc.Query().Get("state") != "s-none-consent" ||
+		loc.Query().Get("iss") == "" {
+		t.Fatalf("Location = %q, want callback with error=consent_required, state and iss", loc)
+	}
+}
+
+// A PAR request with max_age=0 and no stored approval must preserve the
+// re-authentication binding across the consent detour: login once, approve,
+// and the request redeems into a code without a second login.
+func TestAuthorizePushedMaxAgeZeroConsentDoesNotReLogin(t *testing.T) {
+	e := newExtEnv(t, false)
+	rec := e.postForm("/oauth/par", parBody(map[string]string{"max_age": "0"}), basic("client-a", parPass))
+	if rec.Code != 201 {
+		t.Fatalf("par = %d %s", rec.Code, rec.Body.String())
+	}
+	ru := decode(t, rec)["request_uri"].(string)
+
+	// A user with no stored approval for client-a.
+	c := e.newUser(t, "user-2", "bob")
+	q := url.Values{"client_id": {"client-a"}, "request_uri": {ru}}.Encode()
+	rec = e.get("/oauth/authorize?"+q, cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("authorize = %d %s", rec.Code, rec.Body.String())
+	}
+	loc := location(t, rec)
+	if loc.Path != "/auth/login" {
+		t.Fatalf("Location = %q, want the login page (max_age=0 forces re-auth)", loc)
+	}
+	// Login through the pending-return cookie; the fresh session is bound to
+	// this demand and the redirect returns to authorize, which now detours to
+	// consent (no approval) carrying the binding.
+	pendingCookie := cookieFromResponse(t, rec)
+	login := e.postForm("/auth/login", url.Values{"username": {"bob"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %q", login.Code, login.Body.String())
+	}
+	c2 := cookieFromResponse(t, login)
+	rec = e.get(location(t, login).String(), cookie(c2))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("post-login authorize = %d %q", rec.Code, rec.Body.String())
+	}
+	if got := location(t, rec); got.Path != "/auth/consent" {
+		t.Fatalf("post-login Location = %q, want the consent page (no approval)", got)
+	}
+	// Approve; the carried query must still hold _reauth so the final
+	// authorize recognizes the bound login and issues a code, not a second
+	// login detour.
+	page := e.get(location(t, rec).String(), cookie(c2))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d", page.Code)
+	}
+	f := consentFields(t, page.Body.String())
+	if !f.Has("return_query") || !strings.Contains(f.Get("return_query"), "_reauth=") {
+		t.Fatalf("consent return_query = %q, want the re-auth binding preserved", f.Get("return_query"))
+	}
+	f.Set("decision", "approve")
+	approved := e.postForm("/auth/consent", f.Encode(), cookie(c2))
+	if approved.Code != http.StatusFound {
+		t.Fatalf("approve = %d %q", approved.Code, approved.Body.String())
+	}
+	final := e.get(location(t, approved).String(), cookie(c2))
+	if final.Code != http.StatusFound {
+		t.Fatalf("post-approval authorize = %d %q", final.Code, final.Body.String())
+	}
+	if got := location(t, final); !strings.HasPrefix(got.String(), callback+"?") || got.Query().Get("code") == "" {
+		t.Fatalf("post-approval Location = %q, want a code with no second login", got)
 	}
 }

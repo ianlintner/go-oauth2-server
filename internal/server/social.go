@@ -182,7 +182,7 @@ func (s *socialHandlers) callback(w http.ResponseWriter, r *http.Request, provid
 	// stored credential (the empty hash for a freshly provisioned account), so
 	// currentUser accepts it; the cookie is still signed and unguessable, and a
 	// later password change supersedes the social session like any other.
-	if err := s.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash); err != nil {
+	if _, err := s.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash); err != nil {
 		writeSocialError(w, oauth.ServerError(err))
 		return
 	}

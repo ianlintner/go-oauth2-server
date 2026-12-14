@@ -372,7 +372,7 @@ func TestAuthorizeIgnoresSessionOfAnUnknownUser(t *testing.T) {
 	e := newHandlerEnv(t)
 	sess, _ := session.New([]byte("0123456789abcdef0123456789abcdef"), e.clock, true, e.store.Sessions())
 	rec := httptest.NewRecorder()
-	if err := sess.Issue(context.Background(), rec, "ghost", "x"); err != nil {
+	if _, err := sess.Issue(context.Background(), rec, "ghost", "x"); err != nil {
 		t.Fatal(err)
 	}
 	c := rec.Result().Cookies()[0]

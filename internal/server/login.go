@@ -154,11 +154,19 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash); err != nil {
+	info, err := h.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash)
+	if err != nil {
 		h.fail(w, r, oauth.ServerError(err))
 		return
 	}
 	if rq != "" {
+		// If this login satisfied a re-authentication demand (the carried
+		// query holds a _reauth proof), bind the demand to this exact new
+		// session so the post-login authorize recognizes it as the
+		// re-authentication and no other session can stand in.
+		if nonce, ok := h.sessions.ParseReauthProof(fromParams(rq, reauthParam)); ok {
+			rq = replaceReauth(rq, h.sessions.ReauthBinding(nonce, info))
+		}
 		// The pending return query has been consumed into this redirect; drop
 		// the cookie so a later bare login cannot replay a stale authorization.
 		h.setPendingReturnCookie(w, "")

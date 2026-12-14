@@ -40,7 +40,7 @@ func newManager(t *testing.T, clk *fixedClock, secure bool) *session.Manager {
 func issue(t *testing.T, m *session.Manager, user string) *http.Cookie {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := m.Issue(context.Background(), rec, user, "pw-hash"); err != nil {
+	if _, err := m.Issue(context.Background(), rec, user, "pw-hash"); err != nil {
 		t.Fatal(err)
 	}
 	cs := rec.Result().Cookies()
@@ -284,33 +284,64 @@ func TestCredentialCurrentTracksThePasswordHash(t *testing.T) {
 func TestReauthProofRoundTripAndTamper(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
 	m := newManager(t, clk, true)
-	notBefore := clk.t
 
-	got, ok := m.VerifyReauthProof(m.ReauthProof(notBefore))
-	if !ok || !got.Equal(notBefore) {
-		t.Fatalf("verified proof = %v ok=%v, want %v", got, ok, notBefore)
+	nonce, ok := m.ParseReauthProof(m.ReauthProof())
+	if !ok || nonce == "" {
+		t.Fatalf("proof did not parse to a nonce: %q ok=%v", nonce, ok)
+	}
+	// Two distinct demands carry distinct nonces (never a clock value).
+	if a, _ := m.ParseReauthProof(m.ReauthProof()); a == nonce {
+		t.Fatal("two demands produced the same nonce")
 	}
 	// A forged or truncated token never verifies.
-	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof(notBefore) + "x"} {
-		if gt, ok := m.VerifyReauthProof(tok); ok {
-			t.Fatalf("token %q verified to %v, want refused", tok, gt)
+	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof() + "x"} {
+		if n, ok := m.ParseReauthProof(tok); ok {
+			t.Fatalf("token %q parsed to %q, want refused", tok, n)
 		}
 	}
 	// A proof signed by a different key is refused.
 	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
-	if gt, ok := m.VerifyReauthProof(other.ReauthProof(notBefore)); ok {
-		t.Fatalf("foreign-key proof verified to %v, want refused", gt)
+	if n, ok := m.ParseReauthProof(other.ReauthProof()); ok {
+		t.Fatalf("foreign-key proof parsed to %q, want refused", n)
+	}
+}
+
+func TestReauthBindingBindsToExactSession(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	binding := m.ReauthBinding(nonce, info)
+	if !m.VerifyReauthBinding(binding, info) {
+		t.Fatal("binding must verify for the exact session")
+	}
+	// A different session (same user, new login) must not satisfy it.
+	otherInfo, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no second session")
+	}
+	if m.VerifyReauthBinding(binding, otherInfo) {
+		t.Fatal("binding verified for a different session's record id")
+	}
+	// A forged, truncated or foreign-key binding never verifies.
+	for _, tok := range []string{"", "garbage", "a.b", binding + "x"} {
+		if m.VerifyReauthBinding(tok, info) {
+			t.Fatalf("token %q verified, want refused", tok)
+		}
 	}
 }
 
 func TestReauthProofExpires(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
 	m := newManager(t, clk, true)
-	proof := m.ReauthProof(clk.t)
+	proof := m.ReauthProof()
 	// Advance past reauthTTL: the same signed proof is now stale.
 	clk.t = clk.t.Add(16 * time.Minute)
-	if gt, ok := m.VerifyReauthProof(proof); ok {
-		t.Fatalf("stale proof verified to %v, want refused", gt)
+	if n, ok := m.ParseReauthProof(proof); ok {
+		t.Fatalf("stale proof parsed to %q, want refused", n)
 	}
 }
 
@@ -332,5 +363,15 @@ func TestReturnTokenRoundTripAndTamper(t *testing.T) {
 	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
 	if gt, ok := m.VerifyReturnToken(other.ReturnToken(rq)); ok {
 		t.Fatalf("foreign-key return verified to %q, want refused", gt)
+	}
+}
+
+func TestReturnTokenExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	tok := m.ReturnToken("client_id=client-a")
+	clk.t = clk.t.Add(16 * time.Minute)
+	if gt, ok := m.VerifyReturnToken(tok); ok {
+		t.Fatalf("stale return token verified to %q, want refused", gt)
 	}
 }

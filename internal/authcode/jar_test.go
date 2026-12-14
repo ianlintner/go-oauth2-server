@@ -415,3 +415,28 @@ func TestJARPushedRequestObject(t *testing.T) {
 	_, err = push(e.signed(t, c), "par-2")
 	wantCode(t, err, oauth.CodeInvalidRequestObject)
 }
+
+// A non-string max_age claim is a hard error (max_age is parsed strictly), but
+// an unknown parameter with a non-string value is ignored per RFC 6749 §3.1.
+func TestJARBooleanMaxAgeRejectedUnknownParamsIgnored(t *testing.T) {
+	e := newJAREnv(t, nil)
+	// Boolean max_age must be refused.
+	c := e.jarClaims(jarClient)
+	c["max_age"] = true
+	_, err := e.resolve(t, jarClient, e.signed(t, c))
+	wantCode(t, err, oauth.CodeInvalidRequestObject)
+
+	// An unknown extension with a boolean value is ignored, not an error: the
+	// rest of the request still validates.
+	c = e.jarClaims(jarClient)
+	c["custom_extension"] = true
+	if _, err := e.resolve(t, jarClient, e.signed(t, c)); err != nil {
+		t.Fatalf("signed object with an unknown boolean extension: %v", err)
+	}
+
+	// A null max_age is also refused (not silently dropped).
+	c = e.jarClaims(jarClient)
+	c["max_age"] = nil
+	_, err = e.resolve(t, jarClient, e.signed(t, c))
+	wantCode(t, err, oauth.CodeInvalidRequestObject)
+}

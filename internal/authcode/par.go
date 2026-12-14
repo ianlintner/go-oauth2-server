@@ -113,6 +113,13 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	case err != nil:
 		return AuthRequest{}, oauth.ServerError(err)
 	}
+	// The redirect URI recorded at push time is re-validated against the
+	// client's *current* registration: errors (login_required, consent_required)
+	// are redirected to preview.RedirectURI before RedeemPushed re-checks it,
+	// so a rotated callback must not receive state through a retired URI.
+	if !oauth.MatchRedirectURI(client.RedirectURIs, rec.RedirectURI, s.insecure) {
+		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
+	}
 	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge}, nil
 }
 
