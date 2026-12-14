@@ -570,3 +570,72 @@ func TestAuthorizePushedMaxAgeZeroConsentDoesNotReLogin(t *testing.T) {
 		t.Fatalf("post-approval Location = %q, want a code with no second login", got)
 	}
 }
+
+// A re-authentication demand that expires before the login completes must be
+// renewed by replacing the single _reauth value, never appending a second (the
+// duplicate-rejecting parser would refuse its own continuation).
+func TestAuthorizeMaxAgeRenewalNeverDuplicatesReauthParam(t *testing.T) {
+	e := newMaxAuthEnv(t)
+	c := e.login(t)
+	e.clock.t = e.clock.t.Add(2 * time.Hour) // stale session
+	rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"max_age": "3600", "scope": "openid"}), cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("authorize = %d %q", rec.Code, rec.Body.String())
+	}
+	rq := location(t, rec).Query().Get("return_query")
+	if rq == "" || strings.Count(rq, "_reauth=") != 1 || !strings.Contains(rq, "max_age=3600") {
+		t.Fatalf("return_query = %q, want exactly one _reauth and max_age", rq)
+	}
+
+	// Let the demand go stale, then re-present the same carried query with the
+	// stale cookie: the endpoint must demand re-auth again, and the renewed
+	// query must still carry exactly one _reauth.
+	e.clock.t = e.clock.t.Add(16 * time.Minute)
+	replay := e.get("/oauth/authorize?"+rq, cookie(c))
+	if replay.Code != http.StatusFound {
+		t.Fatalf("replay = %d %q", replay.Code, replay.Body.String())
+	}
+	renewed := location(t, replay).Query().Get("return_query")
+	if renewed == "" || strings.Count(renewed, "_reauth=") != 1 {
+		t.Fatalf("renewed return_query = %q, want exactly one _reauth (no duplicate)", renewed)
+	}
+}
+
+// A pushed request whose redirect URI was retired from the client's
+// registration after the push must not receive an error redirect through the
+// retired URI: the preview re-validates the registration before redirecting.
+func TestAuthorizePushedMaxAgeRotatedRedirectURINotRedirected(t *testing.T) {
+	e := newExtEnv(t, false)
+	rec := e.postForm("/oauth/par", parBody(map[string]string{"max_age": "5", "prompt": "none"}), basic("client-a", parPass))
+	if rec.Code != 201 {
+		t.Fatalf("par = %d %s", rec.Code, rec.Body.String())
+	}
+	ru := decode(t, rec)["request_uri"].(string)
+
+	// Rotate the callback so the pushed redirect URI is retired.
+	cl, err := e.store.Clients().Get(context.Background(), "client-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl.RedirectURIs = []string{"https://client.example/new-callback"}
+	if err := e.store.Clients().Update(context.Background(), cl); err != nil {
+		t.Fatal(err)
+	}
+
+	c := e.login(t)
+	e.clock.t = e.clock.t.Add(10 * time.Second) // stale for max_age=5
+	q := url.Values{"client_id": {"client-a"}, "request_uri": {ru}}.Encode()
+	rec = e.get("/oauth/authorize?"+q, cookie(c))
+	// The request_uri is now invalid (retired redirect URI); the handler must
+	// not redirect state through the retired callback. It reports the failure
+	// directly instead.
+	if rec.Code == http.StatusFound {
+		loc := location(t, rec)
+		if strings.HasPrefix(loc.String(), callback+"?") {
+			t.Fatalf("redirected state to the retired callback: %q", loc)
+		}
+	}
+	if rec.Header().Get("Location") != "" {
+		t.Fatalf("must not redirect, got Location %q", rec.Header().Get("Location"))
+	}
+}
