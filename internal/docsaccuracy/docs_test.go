@@ -128,6 +128,21 @@ func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 	)
 }
 
+func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
+	doc := readRepoFile(t, "docs/oidc-session.md")
+	requireContains(t, "docs/oidc-session.md", doc,
+		"Pinned contract: `22561c2`",
+		"`auth_time`",
+		"`max_age`",
+		"`prompt`",
+		"`acr` / `acr_values`",
+		"`oidc-basic.prompt.max-age-and-auth-time`",
+		"stripped one-shot",
+		"PAR",
+		"G-11",
+	)
+}
+
 func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,

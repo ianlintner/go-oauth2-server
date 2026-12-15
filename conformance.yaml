@@ -32,6 +32,18 @@ contract: 22561c277a833b97d0e459e6e7c6ab13ce8ce0c0
 # stable DPoP scenarios of the contract are exercised and pass; the other 28
 # are draft, so this claim does NOT cover nonces, mTLS, ath/key-binding
 # resource scenarios or rate limiting.
+# oidc-basic: see docs/oidc-session.md. The profile has 11 stable scenarios
+# (5 id-token, 2 prompt, 4 userinfo) and 6 drafts. All 11 stable scenarios
+# pass, and the draft oidc-basic.prompt.max-age-and-auth-time passes. The 5
+# oidc-basic.logout.* drafts are defer-only evidence owned by G-LOGOUT, not
+# this claim: post-logout-redirect-state-echo and
+# post-logout-redirect-unregistered-rejected pass when
+# OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 is set, while
+# backchannel-logout-token-claims, frontchannel-logout-iframes and
+# id-token-hint-aud still defer (backchannel receiver, logout iframes, and the
+# contract's unbound foreignAudIdToken variable). max-age-and-auth-time is
+# still a draft in the pinned contract (its promotion is C-V1-PROMOTE-A), so
+# its Go pass here is evidence, not a claim.
 # operations (v0.6): the full 27-scenario operations tree at the pin runs in
 # its own CI step with conformance/sut-config.operations.yaml. All 15 stable
 # scenarios pass (4 health/ready, 1 events-health, 4 metrics, 6 social-login).

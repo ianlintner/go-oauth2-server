@@ -125,4 +125,10 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 	requireNotContains(t, "docs/sender-constrained.md", sender,
 		"Pinned contract: `b762092`", "mTLS transport missing",
 		"7\nDPoP scenarios")
+
+	oidc := repoFile(t, "docs/oidc-session.md")
+	requireContains(t, "docs/oidc-session.md", oidc,
+		"Pinned contract: `22561c2`",
+		"`oidc-basic.prompt.max-age-and-auth-time`",
+	)
 }
