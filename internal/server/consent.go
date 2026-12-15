@@ -3,16 +3,18 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
+	"github.com/ianlintner/go-oauth2-server/internal/session"
 )
 
 // The approval page is intentionally plain, like the login page: no scripts,
@@ -49,21 +51,36 @@ type consentView struct {
 // code issuance. It reports done=true when it has already written the
 // response (a redirect to the approval page, or an error). Only an explicit
 // stored approval that covers scope lets the request continue; a missing row
-// is never consent. prompts is the request's space-separated prompt set:
+// is never consent. prompts is the request's validated prompt set:
 // prompt=none forbids any interactive consent, so a missing approval is then
-// reported as consent_required (OIDC Core §3.1.2.1) instead of the page.
-func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, user oauth.User, clientID, scope, returnQuery, redirectURI, state string, prompts []string) (done bool) {
+// reported as consent_required (OIDC Core §3.1.2.1) instead of the page, and
+// prompt=consent forces the page even when an approval is stored. forceConsent
+// is prompts.consent with a verified consent-completion binding already
+// resolved away by the caller: when it is true the caller mints a server-signed
+// ConsentProof demand into the carried return query so the approve action can
+// answer with a single-use ConsentBinding instead of a client-controlled marker.
+//
+// OIDC Core §3.1.2.6 also defines interaction_required for "the End-User is
+// required to interact with the Authorization Server but prompt was set to
+// none". This server has exactly two interactive end-user steps — login and
+// consent — and each has its more specific error under prompt=none
+// (login_required and consent_required), so interaction_required is never
+// reachable here (see the epic PR note: no case reaches it).
+func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, info session.Info, user oauth.User, clientID, scope, returnQuery, redirectURI, state string, prompts promptSet, forceConsent bool, requestID string) (done bool) {
 	ok, err := h.svc.Approved(r.Context(), user.ID, clientID, scope)
 	if err != nil {
 		h.fail(w, r, err)
 		return true
 	}
-	if ok {
+	if ok && !forceConsent {
 		return false
 	}
-	if slices.Contains(prompts, "none") {
-		// prompt=none forbids interactive consent: a missing approval is
-		// consent_required, delivered exactly like login_required.
+	// prompt=none forbids interactive consent: a missing approval is
+	// consent_required, delivered exactly like login_required to the trusted
+	// redirect URI (state and iss). For the front channel the redirectURI is
+	// the validated callback; for a pushed request it is the pushed callback
+	// (re-validated by PreviewPushed).
+	if prompts.none {
 		required := oauth.NewError(oauth.Code("consent_required"), "the resource owner has not consented")
 		if redirectURI == "" {
 			h.fail(w, r, required)
@@ -74,8 +91,9 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 	}
 	if !h.loginEnabled {
 		// The approval page is not mounted, so there is nothing to redirect
-		// to: refuse. A trusted redirect_uri gets the OAuth error; a pushed
-		// request (redirectURI == "") gets it directly. No code is issued.
+		// to: refuse. The trusted redirect_uri gets the OAuth error with
+		// state (a pushed request now also redirects, see below); no code is
+		// issued.
 		denied := oauth.AccessDenied("no resource owner approval is available")
 		if redirectURI == "" {
 			h.fail(w, r, denied)
@@ -83,6 +101,13 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 			h.redirectError(w, r, redirectURI, state, denied)
 		}
 		return true
+	}
+	// Force fresh consent (or first consent): bind the consent decision to this
+	// exact request with a server-signed single-use demand. The approve action
+	// replaces it with a ConsentBinding; only a verified, unspent binding lets
+	// the continuation skip the page, so a client cannot fabricate completion.
+	if forceConsent && returnQuery != "" {
+		returnQuery = replaceConsent(returnQuery, h.sessions.ConsentProof(requestID))
 	}
 	w.Header().Set("Location", "/auth/consent?return_query="+url.QueryEscape(returnQuery))
 	w.WriteHeader(http.StatusFound)
@@ -134,6 +159,15 @@ func (h *oauthHandlers) consentForm(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	// Ensure any carried _consent demand matches the exact request being
+	// displayed; strip foreign or invalid demands so a form for one client can
+	// never carry another request's consent demand.
+	if rp, parseErr := oauth.ParseParams(rq); parseErr == nil && rp.Has(consentParam) {
+		expectedReqID := authRequestID(rp, req)
+		if _, proofReqID, ok := h.sessions.ParseConsentProof(rp.Get(consentParam)); !ok || !hmac.Equal([]byte(proofReqID), []byte(expectedReqID)) {
+			rq = stripParam(rq, consentParam)
+		}
+	}
 	client := req.Client
 	if err := h.svc.CheckUserScope(user, req.Scope); err != nil {
 		h.fail(w, r, err)
@@ -180,7 +214,7 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	user, loggedIn, err := h.currentUser(r)
+	info, user, loggedIn, err := h.currentSession(r)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -206,20 +240,52 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	switch p.Get("decision") {
 	case "approve":
+		rp, err := oauth.ParseParams(rq)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		// When return_query carries a ConsentProof demand, verify that the
+		// demand's requestID matches the exact request being approved right now
+		// (preventing a form displaying client A from minting a completion
+		// binding for client B) and atomically consume the demand nonce so
+		// repeating this approval POST cannot mint a second binding.
+		var consentBinding string
+		if rp.Has(consentParam) {
+			expectedReqID := authRequestID(rp, req)
+			nonce, proofReqID, ok := h.sessions.ParseConsentProof(rp.Get(consentParam))
+			if !ok {
+				rq = stripParam(rq, consentParam)
+			} else if !hmac.Equal([]byte(proofReqID), []byte(expectedReqID)) {
+				http.Error(w, "consent demand does not match authorization request", http.StatusForbidden)
+				return
+			} else {
+				switch err := h.svc.ConsumeConsentDemand(r.Context(), h.sessions.ConsentDemandHash(nonce)); {
+				case err == nil:
+					consentBinding = h.sessions.ConsentBinding(nonce, info.RecordID, expectedReqID)
+				case errors.Is(err, oauth.ErrAlreadyConsumed):
+					rq = stripParam(rq, consentParam)
+				default:
+					h.fail(w, r, oauth.ServerError(err))
+					return
+				}
+			}
+		}
 		if err := h.svc.RecordApproval(r.Context(), user.ID, client.ID, authcode.ApprovalScope(req)); err != nil {
 			h.fail(w, r, err)
 			return
 		}
+		if consentBinding != "" {
+			rq = replaceConsent(rq, consentBinding)
+		}
 		w.Header().Set("Location", "/oauth/authorize?"+rq)
 		w.WriteHeader(http.StatusFound)
 	case "deny":
-		qp, _ := oauth.ParseParams(rq)
-		if qp.Has("request_uri") {
-			// A pushed request's redirect target is not shown to the user as a
-			// redirect; report the refusal here instead of redirecting.
-			http.Error(w, "access denied", http.StatusForbidden)
-			return
-		}
+		// Denial is always delivered to the validated redirect URI with
+		// state and iss, whatever the transport: a request object or pushed
+		// request's redirect URI has already been validated (consentRequest
+		// calls PreviewPushed/resolveFront), so redirecting access_denied
+		// through it is safe and required by OIDC Core §3.1.2.6.
 		h.redirectError(w, r, redirectURI, req.State, oauth.AccessDenied("the resource owner denied the request"))
 	default:
 		h.fail(w, r, oauth.InvalidRequest("decision must be approve or deny"))

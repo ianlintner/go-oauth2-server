@@ -167,8 +167,20 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		// changed request cannot receive a valid binding. The
 		// post-login authorize recognizes it as the re-authentication and no
 		// other session or request can stand in.
-		if nonce, requestID, ok := h.sessions.ParseReauthProof(fromParams(rq, reauthParam)); ok {
-			rq = replaceReauth(rq, h.sessions.ReauthBinding(nonce, info, requestID))
+		if tok := fromParams(rq, reauthParam); tok != "" {
+			if nonce, requestID, ok := h.sessions.ParseReauthProof(tok); ok {
+				switch err := h.svc.ConsumeReauthDemand(r.Context(), h.sessions.ReauthDemandHash(nonce)); {
+				case err == nil:
+					rq = replaceReauth(rq, h.sessions.ReauthBinding(nonce, info, requestID))
+				case errors.Is(err, oauth.ErrAlreadyConsumed):
+					rq = stripParam(rq, reauthParam)
+				default:
+					h.fail(w, r, oauth.ServerError(err))
+					return
+				}
+			} else {
+				rq = stripParam(rq, reauthParam)
+			}
 		}
 		// The pending return query has been consumed into this redirect; drop
 		// the cookie so a later bare login cannot replay a stale authorization.

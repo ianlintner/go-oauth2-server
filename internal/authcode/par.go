@@ -120,7 +120,11 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	if !oauth.MatchRedirectURI(client.RedirectURIs, rec.RedirectURI, s.insecure) {
 		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
 	}
-	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge}, nil
+	return AuthRequest{
+		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
+		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
+		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
+	}, nil
 }
 
 func (s *Service) loadPushed(ctx context.Context, clientID, requestURI string) (oauth.PushedRequest, error) {
