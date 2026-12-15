@@ -248,10 +248,11 @@ func TestPushedMissingApprovalWithoutConsentPageIsAccessDenied(t *testing.T) {
 	off := e.withoutLogin()
 	q := url.Values{"client_id": {"client-a"}, "request_uri": {ru}}.Encode()
 	rec := off.get("/oauth/authorize?"+q, cookie(c))
-	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
-		t.Fatalf("pushed = %d %s, want an OAuth error", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Header().Get("Location"), "code=") || strings.Contains(rec.Header().Get("Location"), "/auth/consent") || !strings.Contains(rec.Body.String(), "access_denied") {
-		t.Fatalf("pushed = %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	// A pushed request with login disabled and no stored approval delivers
+	// access_denied to the pushed (validated) callback with state and iss —
+	// never a local error, never a consent page, never a code.
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Host != "client.example" || loc.Query().Get("error") != "access_denied" || loc.Query().Has("code") || loc.Path == "/auth/consent" || loc.Query().Get("state") != "s-par" {
+		t.Fatalf("pushed = %d %q, want access_denied redirect to the client with state, no code", rec.Code, rec.Header().Get("Location"))
 	}
 }

@@ -703,3 +703,105 @@ func TestPARPromptConsentOneShot(t *testing.T) {
 		t.Fatalf("after approval Location = %q, want a code with no consent loop", got)
 	}
 }
+
+// A request object's prompt claim must be a string: a boolean or null prompt
+// is refused as invalid_request_object (never silently discarded so the prompt
+// vanishes and is treated as absent).
+func TestRequestObjectPromptRejectsNonStringClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{"boolean", true},
+		{"null", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newJARHTTPEnv(t, false)
+			e.approve(t, "read", "")
+			c := e.login(t)
+			obj := e.signed(t, func(m map[string]any) { m["prompt"] = tc.val })
+			q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}
+			rec := e.get("/oauth/authorize?"+q.Encode(), cookie(c))
+			// A request object's prompt failure is non-redirectable: the
+			// redirect URI is inside the untrusted object.
+			if rec.Header().Get("Location") != "" || !strings.Contains(rec.Body.String(), "invalid_request_object") {
+				t.Fatalf("status = %d, body %q, want a local invalid_request_object", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// prompt=select_account on a signed (by-value) request object forces
+// re-authentication even with a live session and a stored approval —
+// select_account is honoured on every transport (only prompt=login on a
+// by-value object is exempt per task scope §4).
+func TestRequestObjectPromptSelectAccountForcesReauth(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	obj := e.signed(t, func(m map[string]any) { m["prompt"] = "select_account" })
+	q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}
+	rec := e.get("/oauth/authorize?"+q.Encode(), cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/login" || strings.Contains(loc.String(), "code=") {
+		t.Fatalf("Location = %q, want the login page (select_account forces re-auth)", loc)
+	}
+}
+
+// A pushed request carrying prompt=login forces re-authentication even with a
+// live session and stored approval: the login detour consumes prompt=login, and
+// the post-login authorize redeems a code. Login (and select_account) are
+// honoured on PAR, never ignored.
+func TestPARPromptLoginForcesReauth(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	ru := e.push(t, parForm(map[string]string{"prompt": "login"}))
+	q := url.Values{"client_id": {jarHTTPClient}, "request_uri": {ru}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/login" || strings.Contains(loc.String(), "code=") {
+		t.Fatalf("Location = %q, want the login page (prompt=login forces re-auth)", loc)
+	}
+	// Re-login through the pending-return cookie, then the request redeems.
+	pendingCookie := cookieFromResponse(t, rec)
+	login := e.postForm("/auth/login", url.Values{"username": {"alice"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %s", login.Code, login.Body.String())
+	}
+	back := location(t, login)
+	rec = e.get(back.String(), cookie(cookieFromResponse(t, login)))
+	if got := location(t, rec); got.Host != "client.example" || got.Query().Get("code") == "" {
+		t.Fatalf("carried request Location = %q, want a code", got)
+	}
+}
+
+// Denying a forced consent on a pushed request delivers access_denied to the
+// pushed callback with state and iss — never a local HTTP 403 (OIDC Core
+// §3.1.2.6).
+func TestPARPromptConsentDenyRedirectsAccessDenied(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	ru := e.push(t, parForm(map[string]string{"prompt": "consent", "state": "s-par-deny"}))
+	q := url.Values{"client_id": {jarHTTPClient}, "request_uri": {ru}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" {
+		t.Fatalf("Location = %q, want the consent page", loc)
+	}
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d", page.Code)
+	}
+	f := consentFields(t, page.Body.String())
+	f.Set("decision", "deny")
+	denied := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if denied.Code != http.StatusFound {
+		t.Fatalf("deny = %d %s (want a redirect, not a local 403)", denied.Code, denied.Body.String())
+	}
+	deniedLoc := location(t, denied)
+	if deniedLoc.Host != "client.example" || deniedLoc.Query().Get("error") != "access_denied" || deniedLoc.Query().Get("state") != "s-par-deny" || deniedLoc.Query().Get("iss") == "" || deniedLoc.Query().Has("code") {
+		t.Fatalf("deny Location = %q, want access_denied to the callback with state and iss", deniedLoc)
+	}
+}

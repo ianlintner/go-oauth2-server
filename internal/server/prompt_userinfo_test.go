@@ -44,17 +44,18 @@ func TestAuthorizePromptLoginForcesReauthentication(t *testing.T) {
 	}
 }
 
-func TestAuthorizePromptConsentStrippedFromCarriedQuery(t *testing.T) {
+func TestAuthorizePromptConsentSurvivesLoginDetourForConsentHop(t *testing.T) {
 	e := newHandlerEnv(t)
-	// prompt=consent is one-shot: it is stripped from the carried query so
-	// that after a login detour the request does not re-force consent.
+	// prompt=consent is one-shot but consumed by the *consent* page, not the
+	// login detour: an anonymous prompt=consent request must carry the consent
+	// prompt through login so the approval page is still shown afterwards.
 	rec := e.get("/oauth/authorize?" + authQuery("client-a", callback, map[string]string{"prompt": "consent"}))
 	loc := location(t, rec)
 	if loc.Path != "/auth/login" {
 		t.Fatalf("anonymous prompt=consent Location = %q, want the login page", loc)
 	}
-	if rq := loc.Query().Get("return_query"); strings.Contains(rq, "prompt") {
-		t.Fatalf("return_query = %q, want one-shot prompt=consent stripped", rq)
+	if rq := loc.Query().Get("return_query"); !strings.Contains(rq, "prompt=consent") {
+		t.Fatalf("return_query = %q, want prompt=consent preserved through login", rq)
 	}
 }
 
@@ -111,7 +112,8 @@ func TestAuthorizePromptSelectAccountForcesReauthentication(t *testing.T) {
 
 // prompt=consent forces the approval page even when an approval is already
 // stored; after an approve the same request issues a code without re-forcing
-// consent (one-shot: the carried return query drops consent).
+// consent (one-shot: the server-signed single-use consent binding proves the
+// consent just completed and is consumed at issuance).
 func TestAuthorizePromptConsentForcesApprovalEvenWhenStored(t *testing.T) {
 	e := newHandlerEnv(t)
 	c := e.login(t)
@@ -126,14 +128,18 @@ func TestAuthorizePromptConsentForcesApprovalEvenWhenStored(t *testing.T) {
 	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" || loc.Host != "" {
 		t.Fatalf("Location = %q, want the same-origin approval page despite a stored approval", loc)
 	}
-	// The carried return_query must not carry prompt=consent (one-shot).
+	// The carried return_query keeps prompt=consent (still outstanding) and
+	// carries a server-signed consent demand (_consent), never a plain marker.
 	page := e.get(loc.String(), cookie(c))
 	if page.Code != http.StatusOK {
 		t.Fatalf("approval page = %d %s", page.Code, page.Body.String())
 	}
 	f := consentFields(t, page.Body.String())
-	if strings.Contains(f.Get("return_query"), "prompt") {
-		t.Fatalf("return_query = %q, want prompt=consent stripped", f.Get("return_query"))
+	if !strings.Contains(f.Get("return_query"), "prompt=consent") {
+		t.Fatalf("return_query = %q, want prompt=consent preserved", f.Get("return_query"))
+	}
+	if !strings.Contains(f.Get("return_query"), "_consent=") {
+		t.Fatalf("return_query = %q, want a server-signed consent demand", f.Get("return_query"))
 	}
 	f.Set("decision", "approve")
 	approved := e.postForm("/auth/consent", f.Encode(), cookie(c))
@@ -144,6 +150,68 @@ func TestAuthorizePromptConsentForcesApprovalEvenWhenStored(t *testing.T) {
 	done := e.get(approved.Header().Get("Location"), cookie(c))
 	if got := location(t, done); got.Host != "client.example" || got.Query().Get("code") == "" || got.Path == "/auth/consent" {
 		t.Fatalf("after approval Location = %q, want a code with no consent loop", got)
+	}
+}
+
+// The consent-completion continuation is server-verified, not client-controlled:
+// a stored approval combined with prompt=consent and an attacker-supplied
+// _consent marker (the plain value the old design trusted) must STILL force the
+// consent page, because the marker is not a signed, single-use binding.
+func TestAuthorizePromptConsentIgnoresForgedConsentMarker(t *testing.T) {
+	e := newHandlerEnv(t)
+	c := e.login(t)
+	approveClient(t, e.store, "user-1", "client-a")
+	// attacker appends a _consent value the old design would have honoured.
+	q := authQuery("client-a", callback, map[string]string{"prompt": "consent"}) + "&_consent=done"
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" || loc.Host != "" || loc.Query().Has("code") {
+		t.Fatalf("Location = %q, want the consent page (forged marker ignored), never a code", loc)
+	}
+}
+
+// prompt is strictly space-delimited ASCII: a whitespace-only value, a leading
+// or trailing space, a doubled space, or a tab/Unicode separator is malformed
+// and refused as invalid_request (never silently accepted by strings.Fields).
+func TestAuthorizePromptRejectsWhitespaceSeparators(t *testing.T) {
+	for _, tc := range []struct{ name, val string }{
+		{"whitespace only", "   "},
+		{"tab separated", "login	consent"},
+		{"leading space", " login"},
+		{"trailing space", "login "},
+		{"doubled space", "login  consent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHandlerEnv(t)
+			c := e.login(t)
+			approveClient(t, e.store, "user-1", "client-a")
+			rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{
+				"prompt": tc.val, "state": "s-ws",
+			}), cookie(c))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302; body %q", rec.Code, rec.Body.String())
+			}
+			loc := location(t, rec)
+			if loc.Query().Get("error") != "invalid_request" || loc.Query().Get("state") != "s-ws" || loc.Query().Has("code") {
+				t.Fatalf("Location = %q, want invalid_request with state and no code", loc)
+			}
+		})
+	}
+}
+
+// prompt=login re-authenticates even when login is enabled and a fresh
+// session exists; when login is DISABLED, the demanded re-authentication cannot
+// be satisfied, so the request is refused (access_denied) instead of silently
+// issuing a code that skips the demanded re-auth.
+func TestAuthorizePromptLoginWithLoginDisabledRefused(t *testing.T) {
+	e := newHandlerEnv(t)
+	c := e.login(t)
+	approveClient(t, e.store, "user-1", "client-a")
+	off := e.withoutLogin()
+	rec := off.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"prompt": "login", "state": "s-reauth"}), cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Host != "client.example" || loc.Query().Get("error") != "access_denied" || loc.Query().Get("state") != "s-reauth" || loc.Query().Has("code") {
+		t.Fatalf("Location = %q, want access_denied (re-auth unavailable), no code", loc)
 	}
 }
 

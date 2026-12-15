@@ -449,10 +449,26 @@ func parsePrompt(p oauth.Params) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	fields := strings.Fields(raw)
+	// prompt is a space-delimited ASCII set, exactly. A value that is
+	// entirely whitespace, or that uses tab/newline/Unicode separators, is
+	// not a space-delimited set: strings.Fields would silently accept tab and
+	// Unicode separators, so split on the single ASCII space only and reject
+	// any empty token that a doubled space or leading/trailing space would
+	// produce.
+	parts := strings.Split(raw, " ")
 	none := false
-	seen := make(map[string]bool, len(fields))
-	for _, v := range fields {
+	seen := make(map[string]bool, len(parts))
+	for _, v := range parts {
+		// A doubled space, a leading/trailing space, or any non-ASCII
+		// separator leaves an empty token — always malformed.
+		if v == "" {
+			return "", oauth.InvalidRequest("prompt must be a space-delimited set of ASCII values")
+		}
+		for i := 0; i < len(v); i++ {
+			if b := v[i]; b < 0x21 || b > 0x7e {
+				return "", oauth.InvalidRequest("prompt contains a non-ASCII value")
+			}
+		}
 		switch v {
 		case "none":
 			none = true
@@ -465,10 +481,15 @@ func parsePrompt(p oauth.Params) (string, error) {
 		}
 		seen[v] = true
 	}
-	if none && len(fields) > 1 {
+	if none && len(parts) > 1 {
 		return "", oauth.InvalidRequest("prompt=none must not be combined with other prompt values")
 	}
-	return raw, nil
+	if len(parts) == 0 {
+		return "", oauth.InvalidRequest("prompt must be a space-delimited set of ASCII values")
+	}
+	// Re-join on the single space so the stored prompt is canonical ASCII and
+	// cannot carry a tab/newline that downstream splitting would honour.
+	return strings.Join(parts, " "), nil
 }
 
 // IssueCode creates a one-time authorization code for userID and returns it.
@@ -513,6 +534,19 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 // token itself). It returns oauth.ErrAlreadyConsumed when this binding already
 // oversaw a code; the caller then treats the login as not yet re-done.
 func (s *Service) ConsumeReauthBinding(ctx context.Context, bindingHash string) error {
+	now := s.clock.Now()
+	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
+}
+
+// ConsumeConsentBinding atomically spends a prompt=consent completion binding
+// at the moment a code is issued under it, so the post-approval continuation
+// that proves the consent just happened can mint at most one code however many
+// times it is replayed within the consent TTL. bindingHash is a hash of the
+// binding token (never the token itself), stored in the same single-use
+// repository the re-authentication bindings use. It returns
+// oauth.ErrAlreadyConsumed on a replay; the caller then treats the consent as
+// not yet completed and re-forces the approval page.
+func (s *Service) ConsumeConsentBinding(ctx context.Context, bindingHash string) error {
 	now := s.clock.Now()
 	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
 }

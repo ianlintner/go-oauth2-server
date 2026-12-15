@@ -443,3 +443,80 @@ func TestReturnTokenExpires(t *testing.T) {
 		t.Fatalf("stale return token verified to %q, want refused", gt)
 	}
 }
+
+// The consent-completion proof is signed together with the request
+// fingerprint and carries a fresh nonce; a forged, truncated or
+// foreign-key token never yields a request id.
+func TestConsentProofRoundTripAndTamper(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+
+	nonce, reqID, ok := m.ParseConsentProof(m.ConsentProof("req-a"))
+	if !ok || nonce == "" || reqID != "req-a" {
+		t.Fatalf("proof did not parse to the nonce and request id: %q %q ok=%v", nonce, reqID, ok)
+	}
+	if a, _, _ := m.ParseConsentProof(m.ConsentProof("req-a")); a == nonce {
+		t.Fatal("two demands produced the same nonce")
+	}
+	for _, tok := range []string{"", "garbage", "a.b", m.ConsentProof("req-a") + "x"} {
+		if n, _, ok := m.ParseConsentProof(tok); ok {
+			t.Fatalf("token %q parsed to %q, want refused", tok, n)
+		}
+	}
+	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
+	if n, _, ok := m.ParseConsentProof(other.ConsentProof("req-a")); ok {
+		t.Fatalf("foreign-key proof parsed to %q, want refused", n)
+	}
+}
+
+// A consent completion binding is tied to the exact session record and
+// request it was minted for; any other session, request or a forged token
+// must not verify.
+func TestConsentBindingBindsToExactSession(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _, _ := m.ParseConsentProof(m.ConsentProof("req-a"))
+	binding := m.ConsentBinding(nonce, info.RecordID, "req-a")
+	if !m.VerifyConsentBinding(binding, info.RecordID, "req-a") {
+		t.Fatal("binding must verify for the exact session and request")
+	}
+	otherInfo, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no second session")
+	}
+	if m.VerifyConsentBinding(binding, otherInfo.RecordID, "req-a") {
+		t.Fatal("binding verified for a different session record id")
+	}
+	if m.VerifyConsentBinding(binding, info.RecordID, "req-b") {
+		t.Fatal("binding verified for a different request id")
+	}
+	for _, tok := range []string{"", "garbage", "a.b", binding + "x"} {
+		if m.VerifyConsentBinding(tok, info.RecordID, "req-a") {
+			t.Fatalf("token %q verified, want refused", tok)
+		}
+	}
+}
+
+// A consent completion binding expires with its proof: after the TTL the
+// same signed token no longer permits skipping the consent page.
+func TestConsentBindingExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _, _ := m.ParseConsentProof(m.ConsentProof("req-a"))
+	binding := m.ConsentBinding(nonce, info.RecordID, "req-a")
+	if !m.VerifyConsentBinding(binding, info.RecordID, "req-a") {
+		t.Fatal("binding must verify while fresh")
+	}
+	clk.t = clk.t.Add(16 * time.Minute)
+	if m.VerifyConsentBinding(binding, info.RecordID, "req-a") {
+		t.Fatal("stale binding verified, want refused")
+	}
+}

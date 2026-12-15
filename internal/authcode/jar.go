@@ -169,12 +169,14 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 			m[name] = string(raw)
 		default:
 			// A boolean or null is not a valid string encoding of any
-			// authorization request parameter. max_age is one we parse
-			// strictly, so a non-string max_age is refused outright; any other
-			// unrecognized parameter is ignored (RFC 6749 §3.1: unknown
+			// authorization request parameter. max_age and prompt are parsed
+			// strictly, so a non-string assertion for a recognized parameter is
+			// refused outright rather than silently discarded (a null/bool
+			// prompt would otherwise vanish and be treated as absent); any
+			// other unrecognized parameter is ignored (RFC 6749 §3.1: unknown
 			// parameters MUST be ignored), not treated as an error.
-			if name == "max_age" {
-				return oauth.Params{}, bad("request object claim max_age is not a string")
+			if name == "max_age" || name == "prompt" {
+				return oauth.Params{}, bad("request object claim " + name + " is not a string")
 			}
 		}
 	}

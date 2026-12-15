@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
@@ -143,13 +142,23 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
 	}
-	// prompt (OIDC Core §3.1.2.1). prompt=login (or select_account, which on
-	// this single-account server means the same) forces re-authentication even
-	// with a live session; a request object's prompt cannot be stripped from
-	// the carried signed object without looping, so only the query form is
-	// honored.
-	prompts := promptsFor(eff.Get("prompt"), p.Has(consentParam))
-	if loggedIn && !fromObject && (slices.Contains(prompts, "login") || slices.Contains(prompts, "select_account")) && h.loginEnabled {
+	// prompt (OIDC Core §3.1.2.1). The validated prompt set is what this
+	// presentation must still satisfy. Each interactive prompt is consumed by
+	// exactly the interaction that satisfies it; the carried query drops that
+	// prompt so it is not re-forced on the continuation.
+	prompts := newPromptSet(eff.Get("prompt"))
+	// prompt=login/select_account force re-authentication even with a live
+	// session. The only transport that cannot honour login is a by-value
+	// request object, whose signed contents the login detour cannot strip
+	// without a loop (task scope §4 exempts that one case); select_account is
+	// honoured everywhere. When login is disabled the re-authentication cannot
+	// be satisfied, so the request is refused below (access_denied) rather
+	// than silently issuing a code that skips the demanded re-auth. A verified
+	// re-authentication binding proves this exact session was created by the
+	// login this flow just demanded, so a re-auth that already happened is not
+	// demanded again (needed because a pushed/object prompt cannot be stripped).
+	reauthSatisfied := h.sessions.VerifyReauthBinding(p.Get(reauthParam), info, reauthRequestID(p))
+	if loggedIn && !(fromObject && prompts.login) && prompts.requiresLogin() && !reauthSatisfied {
 		loggedIn = false
 	}
 	// max_age (OIDC Core §3.1.2.1). A session whose auth time is unknown
@@ -165,7 +174,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	if !loggedIn {
 		// prompt=none must never show a login page: report login_required to
 		// the validated redirect URI with state (OIDC Core §3.1.2.6).
-		if slices.Contains(prompts, "none") {
+		if prompts.none {
 			h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
 			return
 		}
@@ -174,7 +183,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 				oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
-		h.redirectToLogin(w, p, req.HasMaxAge)
+		h.redirectToLogin(w, p, req.HasMaxAge, prompts)
 		return
 	}
 
@@ -183,15 +192,23 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No code exists until the resource owner has approved this client for
-	// this scope (a stored approval, or the approval page).
-	prompts = promptsFor(eff.Get("prompt"), p.Has(consentParam))
-	if h.requireApproval(w, r, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State, prompts) {
+	// this scope (a stored approval, or the approval page). The consent
+	// decision also consumes prompt=consent exactly once via the server-signed
+	// single-use binding the approve action returns.
+	forceConsent := prompts.consent && !h.consentDone(p, info)
+	if h.requireApproval(w, r, info, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State, prompts, forceConsent, reauthRequestID(p)) {
 		return
 	}
 
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
 	if h.spendReauth(w, r, p, req, redirectURI) {
+		return
+	}
+	// A verified consent-completion binding is single-use: consume it at the
+	// moment the code is issued, so a replayed continuation cannot mint a
+	// second code from the same consent.
+	if h.spendConsent(w, r, p, req, redirectURI, info) {
 		return
 	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
@@ -249,20 +266,27 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
+	// The pushed request's validated prompt set. prompt=none is honoured here;
+	// login/select_account force re-authentication just as on the front
+	// channel (task scope §4: the pushed prompt is preserved end-to-end and
+	// honoured, never ignored).
+	prompts := newPromptSet(pre.Prompt)
 	// max_age (OIDC Core §3.1.2.1): enforce the elapsed bound against the
 	// session's auth time exactly as the front channel does, and bind a fresh
 	// login to this flow with the same signed re-authentication binding. Push
 	// time alone never satisfies max_age (a session created after the push but
 	// unrelated to this flow is still subject to the elapsed bound).
+	if loggedIn && prompts.requiresLogin() && !h.sessions.VerifyReauthBinding(p.Get(reauthParam), info, reauthRequestID(p)) {
+		loggedIn = false
+	}
 	if loggedIn && pre.HasMaxAge && h.maxAgeReauthRequired(info, pre.MaxAge, p) {
 		loggedIn = false
 	}
 	if !loggedIn {
 		// prompt=none must never lead to an interactive login: report
 		// login_required to the pushed request's (now-trusted) redirect URI
-		// with state and iss (OIDC Core §3.1.2.6). The pushed prompt is
-		// preserved end-to-end so it is honoured here.
-		if slices.Contains(strings.Fields(pre.Prompt), "none") {
+		// with state and iss (OIDC Core §3.1.2.6).
+		if prompts.none {
 			h.redirectError(w, r, pre.RedirectURI, pre.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
 			return
 		}
@@ -270,7 +294,7 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 			h.fail(w, r, oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
-		h.redirectToLogin(w, p, pre.HasMaxAge)
+		h.redirectToLogin(w, p, pre.HasMaxAge, prompts)
 		return
 	}
 	// Approval is decided before the request is spent, so the approval detour
@@ -286,17 +310,12 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	if p.Has(reauthParam) {
 		consentQuery.Set(reauthParam, p.Get(reauthParam))
 	}
-	// prompt=none forbids interactive consent: a missing approval must be
-	// delivered to the relying party at the pushed redirect URI (already
-	// re-validated by PreviewPushed) with state and iss, exactly like
-	// login_required. For every other case the pushed redirect URI is not
-	// shown to the user, so approval failures are reported locally instead.
-	prompts := promptsFor(pre.Prompt, p.Has(consentParam))
-	redirectURI, state := "", ""
-	if slices.Contains(prompts, "none") {
-		redirectURI, state = pre.RedirectURI, pre.State
-	}
-	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), redirectURI, state, prompts) {
+	// A pushed request's prompt is carried inside the stored request and cannot
+	// be stripped from the carried query; the consent completion is instead
+	// proven by a server-signed single-use binding minted and swapped by the
+	// approve action, consumed at issuance.
+	forceConsent := prompts.consent && !h.consentDone(p, info)
+	if h.requireApproval(w, r, info, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), pre.RedirectURI, pre.State, prompts, forceConsent, reauthRequestID(p)) {
 		return
 	}
 	req, err := h.svc.RedeemPushed(r.Context(), clientID, requestURI)
@@ -307,6 +326,9 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
 	if h.spendReauth(w, r, p, req, req.RedirectURI) {
+		return
+	}
+	if h.spendConsent(w, r, p, req, req.RedirectURI, info) {
 		return
 	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
@@ -359,26 +381,108 @@ func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err
 // elapsed check.
 const reauthParam = "_reauth"
 
-// consentParam carries the one-shot consent-completed marker through the
-// post-approval continuation. prompt=consent forces the consent page exactly
+// consentParam carries the consent-completion continuation through the
+// post-approval round trip. prompt=consent forces the consent page exactly
 // once; a request object or pushed request cannot have its consent value
-// stripped from the carried signed/stored form (unlike the query form, where
-// canonicalQuery strips it), so the consent form's approve action appends
-// this internal marker and the authorize endpoint drops consent from the
-// prompt set when it is present. It is never part of any OAuth contract and
-// only ever originates server-side.
-const consentParam = "_consented"
+// stripped from the carried signed/stored form (unlike the query form), so
+// the approve action swaps a server-minted ConsentProof demand for a
+// ConsentBinding and the authorize endpoint consumes it to drop consent from
+// the prompt set exactly once. The value is never client-controlled: it is a
+// server-signed token, verified and single-use-consumed at issuance.
+const consentParam = "_consent"
+
+// promptSet is the validated, space-delimited set of interactive prompt values
+// a request still carries. It is derived only from a parsed, strictly-validated
+// prompt parameter (see parsePrompt), so membership is exact.
+type promptSet struct {
+	none           bool
+	login          bool
+	selectAccount  bool
+	consent        bool
+}
+
+func newPromptSet(raw string) promptSet {
+	var s promptSet
+	for _, v := range strings.Split(raw, " ") {
+		switch v {
+		case "none":
+			s.none = true
+		case "login":
+			s.login = true
+		case "select_account":
+			s.selectAccount = true
+		case "consent":
+			s.consent = true
+		}
+	}
+	return s
+}
+
+// requiresLogin reports whether the prompt set demands an interactive
+// (re-)authentication: login or select_account (which on this single-account
+// server means the same). prompt=none forbids interaction, so it never
+// coincides with a login/select_account (parsePrompt rejects the combination).
+func (s promptSet) requiresLogin() bool { return s.login || s.selectAccount }
+
+// requiresConsent reports whether the prompt set demands the consent page.
+func (s promptSet) requiresConsent() bool { return s.consent }
+
+// dropLogin returns a copy with login and select_account consumed (the login
+// interaction being performed now satisfies them), leaving consent and none.
+func (s promptSet) dropLogin() promptSet {
+	s.login, s.selectAccount = false, false
+	return s
+}
+
+// dropConsent returns a copy with consent consumed (the consent interaction
+// being performed now satisfies it), leaving login/select_account and none.
+func (s promptSet) dropConsent() promptSet {
+	s.consent = false
+	return s
+}
+
+// empty reports whether no interactive prompt and no none remain.
+func (s promptSet) empty() bool {
+	return !s.none && !s.login && !s.selectAccount && !s.consent
+}
+
+// encode renders the set back to the canonical space-delimited form, dropping
+// the parameter entirely when empty.
+func (s promptSet) encode() (string, bool) {
+	var out []string
+	if s.none {
+		out = append(out, "none")
+	}
+	if s.login {
+		out = append(out, "login")
+	}
+	if s.consent {
+		out = append(out, "consent")
+	}
+	if s.selectAccount {
+		out = append(out, "select_account")
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	return strings.Join(out, " "), true
+}
 
 // reauthRequestID returns a stable fingerprint of the authorization request that
-// a re-authentication binding must match: a hash of the canonical query with the
-// internal _reauth proof parameter removed. Two presentations of the same
-// request produce the same ID; a request that differs in any actual parameter
-// (client, redirect_uri, scope, max_age, ...) produces a different one, so a
-// binding minted for one request cannot satisfy another.
+// a re-authentication (or consent-completion) binding must match: a hash of the
+// canonical query with the internal _reauth and _consent proof parameters and
+// the prompt value removed. Two presentations of the same request produce the
+// same ID; a request that differs in any actual parameter (client, redirect_uri,
+// scope, max_age, ...) produces a different one, so a binding minted for one
+// request cannot satisfy another. prompt is deliberately excluded: it changes
+// as each interactive prompt is consumed across the login/consent round trips,
+// but the underlying authorization request it governs does not — excluding it
+// keeps the fingerprint identical across those transitions so a re-auth binding
+// survives the consent detour and vice versa.
 func reauthRequestID(p oauth.Params) string {
 	v := url.Values{}
 	for _, name := range authorizeParamNames {
-		if name == reauthParam || !p.Has(name) {
+		if name == reauthParam || name == consentParam || name == "prompt" || !p.Has(name) {
 			continue
 		}
 		v.Set(name, p.Get(name))
@@ -389,7 +493,8 @@ func reauthRequestID(p oauth.Params) string {
 
 // fromParams returns the value of a single named parameter from an encoded
 // query string, or "" when it is absent. It is used to read the internal
-// reauthParam back out of a carried query without disturbing the rest.
+// reauthParam and consentParam back out of a carried query without disturbing
+// the rest.
 func fromParams(encoded, name string) string {
 	p, err := oauth.ParseParams(encoded)
 	if err != nil {
@@ -398,18 +503,18 @@ func fromParams(encoded, name string) string {
 	return p.Get(name)
 }
 
-// promptsFor splits a validated prompt value into its space-delimited set,
-// dropping consent when consentDone reports that this is the post-approval
-// continuation (the consent form's approve append consentParam): prompt
-// =consent is one-shot, so a request whose consent was just completed must
-// not re-force the consent page (OIDC Core §3.1.2.1). none and select_account
-// are unaffected.
-func promptsFor(raw string, consentDone bool) []string {
-	fields := strings.Fields(raw)
-	if !consentDone {
-		return fields
+// consentDone returns the verified, single-use consent-completion binding for
+// this request when the carried continuation proves this exact session just
+// completed prompt=consent for this exact request, and false otherwise. An
+// absent, forged, mismatched or already-consumed token is simply "not done":
+// the caller re-forces the approval page rather than trusting an unsigned,
+// client-controlled marker.
+func (h *oauthHandlers) consentDone(p oauth.Params, info session.Info) bool {
+	tok := p.Get(consentParam)
+	if tok == "" {
+		return false
 	}
-	return slices.DeleteFunc(fields, func(x string) bool { return x == "consent" })
+	return h.sessions.VerifyConsentBinding(tok, info.RecordID, reauthRequestID(p))
 }
 
 // replaceReauth returns encoded with its _reauth parameter set to value, any
@@ -435,6 +540,29 @@ func replaceReauth(encoded, value string) string {
 		}
 	}
 	vals.Set(reauthParam, value)
+	return vals.Encode()
+}
+
+// replaceConsent returns encoded with its _consent parameter set to value, any
+// previous _consent replaced (never duplicated). The caller mints a
+// server-signed demand/binding; an attacker cannot forge a different one
+// because the authorize endpoint verifies the signature and consumes it
+// single-use.
+func replaceConsent(encoded, value string) string {
+	p, err := oauth.ParseParams(encoded)
+	if err != nil {
+		return encoded
+	}
+	vals := url.Values{}
+	for _, name := range authorizeParamNames {
+		if name == consentParam {
+			continue
+		}
+		if p.Has(name) {
+			vals.Set(name, p.Get(name))
+		}
+	}
+	vals.Set(consentParam, value)
 	return vals.Encode()
 }
 
@@ -486,7 +614,7 @@ func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oa
 		// a verified binding; reaching here without one is a defensive bug
 		// guard: demand the re-authentication again rather than minting a
 		// token for an unproven login.
-		h.redirectToLogin(w, p, true)
+		h.redirectToLogin(w, p, true, newPromptSet(req.Prompt))
 		return true
 	}
 	if err := h.svc.ConsumeReauthBinding(r.Context(), h.sessions.ReauthBindingHash(tok)); err == nil {
@@ -494,11 +622,39 @@ func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oa
 	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
 		// This binding already oversaw a code: the continuation was replayed.
 		// max_age=0 ≡ prompt=login, so demand a fresh login instead of a code.
-		h.redirectToLogin(w, p, true)
+		h.redirectToLogin(w, p, true, newPromptSet(req.Prompt))
 		return true
 	} else {
 		// Store failure: fail closed, never issue a code under an unspent
 		// (and therefore replayable) binding.
+		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
+		return true
+	}
+}
+
+// spendConsent consumes the single-use consent-completion binding at the moment
+// a code would be issued under it. It is only reached when requireApproval saw
+// a consentDone binding (a server-signed proof this session just consented to
+// this request); consuming it here makes the completion single-use, so a
+// replayed continuation cannot mint a second code. A request that carried no
+// consent binding is left untouched. On replay the consent must be obtained
+// again (the approval is already stored, so this re-forces the approval page);
+// on store failure it fails closed.
+func (h *oauthHandlers) spendConsent(w http.ResponseWriter, r *http.Request, p oauth.Params, req authcode.AuthRequest, redirectURI string, info session.Info) (done bool) {
+	tok := p.Get(consentParam)
+	if tok == "" || !h.sessions.VerifyConsentBinding(tok, info.RecordID, reauthRequestID(p)) {
+		return false
+	}
+	if err := h.svc.ConsumeConsentBinding(r.Context(), h.sessions.ConsentBindingHash(tok)); err == nil {
+		return false
+	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
+		// The binding already oversaw a code: the continuation was replayed.
+		// The approval is now stored, so there is nothing left to show the
+		// user apart from a fresh consent; refuse with an error rather than
+		// minting a second code.
+		h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("consent_required"), "the consent decision was already used"))
+		return true
+	} else {
 		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
 		return true
 	}
@@ -512,17 +668,54 @@ func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oa
 // clients (the conformance runner) post credentials to the login form without
 // echoing the return_query field, so the login handler recovers it from this
 // cookie to direct the post-login authorization continuation.
-func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, p oauth.Params, hasMaxAge bool) {
-	rq := canonicalQuery(p)
-	if hasMaxAge {
-		// The demand is signed together with the request fingerprint computed
-		// here, so the login handler cannot substitute a different request
-		// for the one that demanded re-authentication.
+func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, p oauth.Params, hasMaxAge bool, prompts promptSet) {
+	// The login interaction being performed now consumes prompt=login and
+	// prompt=select_account from the carried query: they must not re-force a
+	// re-authentication on the continuation. prompt=consent and prompt=none
+	// survive (the consent may still be outstanding; none is never interactive).
+	pr := prompts.dropLogin()
+	rq, err := h.carryPromptQuery(p, pr)
+	if err != nil {
+		// The validated prompt cannot fail to re-encode; on the impossible
+		// case, refuse rather than dropping it.
+		return
+	}
+	// A re-authentication demand is minted for max_age and for prompt=login /
+	// prompt=select_account. max_age=0 (≡ prompt=login) binds a fresh login so
+	// a second-granularity loop is avoided; a pushed request or request object
+	// cannot have its prompt stripped from the carried signed/stored form, so
+	// the signed binding is what proves the demanded login happened and breaks
+	// the loop there too. The query form strips the prompt (above) and so does
+	// not need the binding, but minting it keeps the fingerprint and login
+	// handler uniform and is harmless (it is ignored when no re-auth is due).
+	if hasMaxAge || prompts.requiresLogin() {
 		rq = replaceReauth(rq, h.sessions.ReauthProof(reauthRequestID(p)))
 	}
 	h.setPendingReturnCookie(w, rq)
 	w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(rq))
 	w.WriteHeader(http.StatusFound)
+}
+
+// carryPromptQuery returns canonicalQuery(p) with the prompt value replaced by
+// the still-outstanding prompt set pr (dropping the parameter entirely when
+// empty). It is how each interactive hop consumes exactly the prompt it
+// satisfies without touching any other request parameter, so the fingerprint
+// (which excludes prompt) remains stable across the round trips.
+func (h *oauthHandlers) carryPromptQuery(p oauth.Params, pr promptSet) (string, error) {
+	v := url.Values{}
+	for _, name := range authorizeParamNames {
+		if !p.Has(name) {
+			continue
+		}
+		if name == "prompt" {
+			if enc, ok := pr.encode(); ok {
+				v.Set(name, enc)
+			}
+			continue
+		}
+		v.Set(name, p.Get(name))
+	}
+	return v.Encode(), nil
 }
 
 // redirectError delivers an error to the validated redirect URI. state is
@@ -565,30 +758,16 @@ func nonEmpty(s string) []string {
 // canonicalQuery re-encodes parsed parameters so a value carried through the
 // login round trip is a well-formed query string, never attacker-chosen raw
 // bytes. Encoding sorts keys, which the authorize endpoint does not care about.
+// prompt is carried verbatim here: each interactive hop consumes exactly the
+// prompt it satisfies (see redirectToLogin and requireApproval), so there is no
+// blanket up-front strip that would lose a prompt the next hop still needs.
 func canonicalQuery(p oauth.Params) string {
 	v := url.Values{}
 	for _, name := range authorizeParamNames {
 		if !p.Has(name) {
 			continue
 		}
-		val := p.Get(name)
-		switch name {
-		case "prompt":
-			// prompt=login, prompt=consent and prompt=select_account are
-			// one-shot (select_account is treated like login here): carrying
-			// any of them would force the user to re-authenticate or
-			// re-consent on every round trip (OIDC Core §3.1.2.1).
-			// prompt=none is carried: it must stay honoured through the login
-			// detour (login_required, never a page). Once the one-shot values
-			// are stripped an empty set drops the parameter entirely.
-			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool {
-				return x == "login" || x == "consent" || x == "select_account"
-			}), " ")
-			if val == "" {
-				continue
-			}
-		}
-		v.Set(name, val)
+		v.Set(name, p.Get(name))
 	}
 	return v.Encode()
 }
@@ -602,7 +781,7 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt", "max_age", reauthParam,
+	"authorization_details", "prompt", "max_age", reauthParam, consentParam,
 }
 
 // ---- POST /oauth/token ----

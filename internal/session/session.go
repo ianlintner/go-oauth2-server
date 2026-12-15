@@ -268,6 +268,128 @@ func (m *Manager) ReauthBindingHash(token string) string {
 // window.
 func ReauthTTL() time.Duration { return reauthTTL }
 
+// consentTTL bounds the consent demand/binding round trip: the demand is
+// minted when the authorize endpoint sends the browser to the approval page
+// and consumed on the very next post-approval authorization request. It is the
+// same window as reauthTTL, since both only have to cover one browser round
+// trip.
+const consentTTL = reauthTTL
+
+// ConsentProof returns a signed, opaque, single-purpose consent-completion
+// demand for the exact authorization request identified by requestID. It
+// mirrors ReauthProof: the payload signs a fresh nonce together with the
+// request fingerprint, so a demand minted for one request cannot be replayed
+// against another. The authorize endpoint places it in the carried consent
+// return query (the internal _consent parameter); the consent submit handler
+// verifies it and replaces it with a ConsentBinding bound to the exact request
+// and to the session that approved it. A minted-but-never-bound proof verifies
+// only as a demand, never as evidence that any consent happened.
+func (m *Manager) ConsentProof(requestID string) string {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return ""
+	}
+	encoded := b64.EncodeToString(nonce)
+	payload := b64.EncodeToString([]byte("c1|" + encoded + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
+	return payload + "." + m.sign("consent|"+payload)
+}
+
+// ParseConsentProof verifies a ConsentProof token's signature, nonce, bound
+// request fingerprint and expiry, returning its nonce and requestID or false
+// when it is absent, malformed, forged or older than consentTTL.
+func (m *Manager) ParseConsentProof(token string) (nonce, requestID string, ok bool) {
+	if token == "" {
+		return "", "", false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return "", "", false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("consent|"+payload))) {
+		return "", "", false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 4 || parts[0] != "c1" || parts[1] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	minted, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || minted < 0 {
+		return "", "", false
+	}
+	if m.clock.Now().Unix()-minted > int64(consentTTL/time.Second) {
+		return "", "", false
+	}
+	if _, err := b64.DecodeString(parts[1]); err != nil || len(parts[1]) != b64.EncodedLen(16) {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+// ConsentBinding seals a successful consent decision onto a specific consent
+// demand and a specific authorization request, recording that the session
+// identified by recordID approved the request identified by requestID. The
+// consent submit handler mints it immediately after RecordApproval and swaps
+// it in for the demand in the return query, so the post-approval authorize can
+// recognize the exact consent it just demanded and no other.
+func (m *Manager) ConsentBinding(nonce, recordID, requestID string) string {
+	payload := b64.EncodeToString([]byte("d1|" + nonce + "|" + recordID + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
+	return payload + "." + m.sign("consentbind|"+payload)
+}
+
+// VerifyConsentBinding reports whether token is a ConsentBinding whose demand
+// was minted for exactly requestID, whose recorded session exactly matches
+// recordID, and whose demand is still within consentTTL. It is server-verifiable
+// proof that a specific session completed a specific consent for a specific
+// request — never merely that any user submitted any form.
+func (m *Manager) VerifyConsentBinding(token, recordID, requestID string) bool {
+	if token == "" {
+		return false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("consentbind|"+payload))) {
+		return false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 5 || parts[0] != "d1" || parts[1] == "" || parts[2] == "" || parts[3] == "" || parts[4] == "" {
+		return false
+	}
+	if parts[2] != recordID {
+		return false
+	}
+	if !hmac.Equal([]byte(parts[3]), []byte(requestID)) {
+		return false
+	}
+	minted, err := strconv.ParseInt(parts[4], 10, 64)
+	if err != nil || minted < 0 {
+		return false
+	}
+	if m.clock.Now().Unix()-minted > int64(consentTTL/time.Second) {
+		return false
+	}
+	return true
+}
+
+// ConsentBindingHash returns the single-use key a verified ConsentBinding is
+// consumed under: a hash of the binding token, so the single-use repository
+// never stores the token itself. It is consumed atomically at the moment the
+// post-approval authorize issues the code, so a replayed continuation cannot
+// mint a second code from the same consent.
+func (m *Manager) ConsentBindingHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return b64.EncodeToString(sum[:])
+}
+
 // ReturnToken seals a post-login return query into a short-lived opaque token
 // that the login form can echo back without the runner ever posting the query
 // itself. It is minted when the authorize endpoint sends the browser to log in
