@@ -143,12 +143,13 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
 	}
-	// prompt (OIDC Core §3.1.2.1). prompt=login forces re-authentication even
+	// prompt (OIDC Core §3.1.2.1). prompt=login (or select_account, which on
+	// this single-account server means the same) forces re-authentication even
 	// with a live session; a request object's prompt cannot be stripped from
 	// the carried signed object without looping, so only the query form is
 	// honored.
-	prompts := strings.Fields(eff.Get("prompt"))
-	if loggedIn && !fromObject && slices.Contains(prompts, "login") && h.loginEnabled {
+	prompts := promptsFor(eff.Get("prompt"), p.Has(consentParam))
+	if loggedIn && !fromObject && (slices.Contains(prompts, "login") || slices.Contains(prompts, "select_account")) && h.loginEnabled {
 		loggedIn = false
 	}
 	// max_age (OIDC Core §3.1.2.1). A session whose auth time is unknown
@@ -183,7 +184,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// No code exists until the resource owner has approved this client for
 	// this scope (a stored approval, or the approval page).
-	prompts = strings.Fields(eff.Get("prompt"))
+	prompts = promptsFor(eff.Get("prompt"), p.Has(consentParam))
 	if h.requireApproval(w, r, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State, prompts) {
 		return
 	}
@@ -290,11 +291,12 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	// re-validated by PreviewPushed) with state and iss, exactly like
 	// login_required. For every other case the pushed redirect URI is not
 	// shown to the user, so approval failures are reported locally instead.
+	prompts := promptsFor(pre.Prompt, p.Has(consentParam))
 	redirectURI, state := "", ""
-	if slices.Contains(strings.Fields(pre.Prompt), "none") {
+	if slices.Contains(prompts, "none") {
 		redirectURI, state = pre.RedirectURI, pre.State
 	}
-	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), redirectURI, state, strings.Fields(pre.Prompt)) {
+	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), redirectURI, state, prompts) {
 		return
 	}
 	req, err := h.svc.RedeemPushed(r.Context(), clientID, requestURI)
@@ -357,6 +359,16 @@ func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err
 // elapsed check.
 const reauthParam = "_reauth"
 
+// consentParam carries the one-shot consent-completed marker through the
+// post-approval continuation. prompt=consent forces the consent page exactly
+// once; a request object or pushed request cannot have its consent value
+// stripped from the carried signed/stored form (unlike the query form, where
+// canonicalQuery strips it), so the consent form's approve action appends
+// this internal marker and the authorize endpoint drops consent from the
+// prompt set when it is present. It is never part of any OAuth contract and
+// only ever originates server-side.
+const consentParam = "_consented"
+
 // reauthRequestID returns a stable fingerprint of the authorization request that
 // a re-authentication binding must match: a hash of the canonical query with the
 // internal _reauth proof parameter removed. Two presentations of the same
@@ -384,6 +396,20 @@ func fromParams(encoded, name string) string {
 		return ""
 	}
 	return p.Get(name)
+}
+
+// promptsFor splits a validated prompt value into its space-delimited set,
+// dropping consent when consentDone reports that this is the post-approval
+// continuation (the consent form's approve append consentParam): prompt
+// =consent is one-shot, so a request whose consent was just completed must
+// not re-force the consent page (OIDC Core §3.1.2.1). none and select_account
+// are unaffected.
+func promptsFor(raw string, consentDone bool) []string {
+	fields := strings.Fields(raw)
+	if !consentDone {
+		return fields
+	}
+	return slices.DeleteFunc(fields, func(x string) bool { return x == "consent" })
 }
 
 // replaceReauth returns encoded with its _reauth parameter set to value, any
@@ -548,9 +574,16 @@ func canonicalQuery(p oauth.Params) string {
 		val := p.Get(name)
 		switch name {
 		case "prompt":
-			// prompt=login is one-shot: carrying it would force the user to
-			// authenticate again after every login (OIDC Core §3.1.2.1).
-			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool { return x == "login" }), " ")
+			// prompt=login, prompt=consent and prompt=select_account are
+			// one-shot (select_account is treated like login here): carrying
+			// any of them would force the user to re-authenticate or
+			// re-consent on every round trip (OIDC Core §3.1.2.1).
+			// prompt=none is carried: it must stay honoured through the login
+			// detour (login_required, never a page). Once the one-shot values
+			// are stripped an empty set drops the parameter entirely.
+			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool {
+				return x == "login" || x == "consent" || x == "select_account"
+			}), " ")
 			if val == "" {
 				continue
 			}

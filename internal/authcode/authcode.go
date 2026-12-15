@@ -392,10 +392,14 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	if err != nil {
 		return AuthRequest{}, err
 	}
+	prompt, err := parsePrompt(p)
+	if err != nil {
+		return AuthRequest{}, err
+	}
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
-		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: p.Get("prompt"),
+		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: prompt,
 	}, nil
 }
 
@@ -428,6 +432,43 @@ func parseMaxAge(p oauth.Params) (int64, bool, error) {
 		return 0, false, oauth.InvalidRequest("max_age is too large")
 	}
 	return v, true, nil
+}
+
+// parsePrompt validates the OIDC Core §3.1.2.1 prompt parameter. prompt is a
+// space-delimited, case-sensitive set of the values none, login, consent and
+// select_account. none MUST NOT be combined with any other value, and any
+// unknown value is an error; both are reported as invalid_request (sent to the
+// validated redirect URI as an authorization error). select_account is
+// accepted and treated like login: this server has a single authenticated
+// account per session, so selecting among accounts is equivalent to forcing
+// re-authentication. The result is passed to the authorize endpoint, which
+// honours none (login_required/consent_required), login/select_account
+// (re-authentication) and consent (the approval page).
+func parsePrompt(p oauth.Params) (string, error) {
+	raw := p.Get("prompt")
+	if raw == "" {
+		return "", nil
+	}
+	fields := strings.Fields(raw)
+	none := false
+	seen := make(map[string]bool, len(fields))
+	for _, v := range fields {
+		switch v {
+		case "none":
+			none = true
+		case "login", "consent", "select_account":
+		default:
+			return "", oauth.InvalidRequest("prompt contains an unsupported value")
+		}
+		if seen[v] {
+			return "", oauth.InvalidRequest("prompt contains a duplicated value")
+		}
+		seen[v] = true
+	}
+	if none && len(fields) > 1 {
+		return "", oauth.InvalidRequest("prompt=none must not be combined with other prompt values")
+	}
+	return raw, nil
 }
 
 // IssueCode creates a one-time authorization code for userID and returns it.

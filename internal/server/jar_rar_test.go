@@ -564,3 +564,142 @@ func TestSignedRequestObjectCarriesAuthorizationDetails(t *testing.T) {
 	wantJSONArray(t, body["authorization_details"], rarHTTPPay)
 	wantJSONArray(t, e.introspect(t, body["access_token"].(string))["authorization_details"], rarHTTPPay)
 }
+
+// ---- OIDC Core §3.1.2.1 prompt over request objects and PAR ----
+
+// prompt is validated the same way whether it comes from a request object or
+// PAR: an unknown value (or none combined with another) is invalid_request,
+// delivered to the validated redirect URI with state and iss.
+func TestRequestObjectPromptRejectsInvalidValues(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"unknown", "bogus"},
+		{"none with login", "none login"},
+		{"none with consent", "none consent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newJARHTTPEnv(t, false)
+			e.approve(t, "read", "")
+			c := e.login(t)
+			obj := e.signed(t, func(m map[string]any) { m["prompt"] = tc.val })
+			q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}
+			rec := e.get("/oauth/authorize?"+q.Encode(), cookie(c))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302; body %q", rec.Code, rec.Body.String())
+			}
+			loc := location(t, rec)
+			if loc.Query().Get("error") != "invalid_request" ||
+				loc.Query().Get("state") != "jar-state" ||
+				loc.Query().Get("iss") == "" ||
+				loc.Query().Has("code") {
+				t.Fatalf("Location = %q, want invalid_request with state and iss", loc)
+			}
+		})
+	}
+}
+
+// A request object's prompt=none with a stored approval still forbids the
+// consent page: a missing approval is consent_required (never a page) and the
+// error reaches the object's redirect URI, with no loop. With an approval
+// present, prompt=none issues a code directly.
+func TestRequestObjectPromptNoneNeverShowsConsentPage(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	c := e.login(t)
+	// No approval: prompt=none → consent_required to the callback.
+	obj := e.signed(t, func(m map[string]any) { m["prompt"] = "none" })
+	q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}
+	rec := e.get("/oauth/authorize?"+q.Encode(), cookie(c))
+	loc := location(t, rec)
+	if !strings.HasPrefix(loc.String(), callback+"?") ||
+		loc.Query().Get("error") != "consent_required" ||
+		loc.Query().Get("state") != "jar-state" ||
+		loc.Query().Get("iss") == "" ||
+		loc.Path == "/auth/consent" {
+		t.Fatalf("Location = %q, want consent_required to the callback, never the consent page", loc)
+	}
+	// With an approval, prompt=none issues a code directly.
+	e.approve(t, "read", "")
+	rec = e.get("/oauth/authorize?"+q.Encode(), cookie(c))
+	if _, rq := codeFrom(t, rec.Header().Get("Location")); rq.Get("state") != "jar-state" {
+		t.Fatalf("approved prompt=none should issue a code, got %q", rec.Header().Get("Location"))
+	}
+}
+
+// A request object's prompt=consent forces the consent page even with a stored
+// approval, exactly once: after the approve the approval is refreshed and the
+// re-presented object issues a code without looping back to the consent page.
+func TestRequestObjectPromptConsentOneShot(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	// Sanity: without prompt, the stored approval issues a code directly.
+	objPlain := e.signed(t, nil)
+	if rec := e.get("/oauth/authorize?"+url.Values{"client_id": {jarHTTPClient}, "request": {objPlain}}.Encode(), cookie(c)); !strings.Contains(rec.Header().Get("Location"), "code=") {
+		t.Fatalf("stored approval should skip consent, got %q", rec.Header().Get("Location"))
+	}
+	// prompt=consent forces the page despite the stored approval.
+	obj := e.signed(t, func(m map[string]any) { m["prompt"] = "consent" })
+	q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" || loc.Host != "" {
+		t.Fatalf("Location = %q, want the same-origin consent page despite a stored approval", loc)
+	}
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d %s", page.Code, page.Body.String())
+	}
+	f := consentFields(t, page.Body.String())
+	f.Set("decision", "approve")
+	approved := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if approved.Code != http.StatusFound {
+		t.Fatalf("approve = %d %s", approved.Code, approved.Body.String())
+	}
+	// The post-approval continuation must issue a code, never re-show consent.
+	done := e.get(approved.Header().Get("Location"), cookie(c))
+	if got := location(t, done); got.Host != "client.example" || got.Query().Get("code") == "" || got.Path == "/auth/consent" {
+		t.Fatalf("after approval Location = %q, want a code with no consent loop", got)
+	}
+}
+
+// A pushed request's prompt must be validated: an unknown value is refused at
+// push time as invalid_request.
+func TestPARPromptRejectsInvalidValues(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	for _, val := range []string{"bogus", "none login"} {
+		rec := e.post(t, "/oauth/par", parForm(map[string]string{"prompt": val}))
+		wantErrBody(t, rec, 400, "invalid_request")
+	}
+}
+
+// A pushed request's prompt=consent forces the consent page even with a stored
+// approval, exactly once: after the approve the request redeems into a code
+// without looping back to consent.
+func TestPARPromptConsentOneShot(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	ru := e.push(t, parForm(map[string]string{"prompt": "consent"}))
+	q := url.Values{"client_id": {jarHTTPClient}, "request_uri": {ru}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" || loc.Host != "" {
+		t.Fatalf("Location = %q, want the same-origin consent page despite a stored approval", loc)
+	}
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d %s", page.Code, page.Body.String())
+	}
+	f := consentFields(t, page.Body.String())
+	f.Set("decision", "approve")
+	approved := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if approved.Code != http.StatusFound {
+		t.Fatalf("approve = %d %s", approved.Code, approved.Body.String())
+	}
+	done := e.get(approved.Header().Get("Location"), cookie(c))
+	if got := location(t, done); got.Host != "client.example" || got.Query().Get("code") == "" || got.Path == "/auth/consent" {
+		t.Fatalf("after approval Location = %q, want a code with no consent loop", got)
+	}
+}

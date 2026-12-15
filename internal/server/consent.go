@@ -51,14 +51,25 @@ type consentView struct {
 // stored approval that covers scope lets the request continue; a missing row
 // is never consent. prompts is the request's space-separated prompt set:
 // prompt=none forbids any interactive consent, so a missing approval is then
-// reported as consent_required (OIDC Core §3.1.2.1) instead of the page.
+// reported as consent_required (OIDC Core §3.1.2.1) instead of the page, and
+// prompt=consent forces the page even when an approval is stored (the request
+// must be re-consented; the one-shot strip happens in canonicalQuery for the
+// query form and via consentParam for request objects and pushed requests).
+//
+// OIDC Core §3.1.2.6 also defines interaction_required for "the End-User is
+// required to interact with the Authorization Server but prompt was set to
+// none". This server has exactly two interactive end-user steps — login and
+// consent — and each has its more specific error under prompt=none
+// (login_required and consent_required), so interaction_required is never
+// reachable here.
 func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, user oauth.User, clientID, scope, returnQuery, redirectURI, state string, prompts []string) (done bool) {
+	forceConsent := slices.Contains(prompts, "consent")
 	ok, err := h.svc.Approved(r.Context(), user.ID, clientID, scope)
 	if err != nil {
 		h.fail(w, r, err)
 		return true
 	}
-	if ok {
+	if ok && !forceConsent {
 		return false
 	}
 	if slices.Contains(prompts, "none") {
@@ -210,7 +221,11 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, r, err)
 			return
 		}
-		w.Header().Set("Location", "/oauth/authorize?"+rq)
+		// The post-approval continuation carries consentParam so the
+		// authorize endpoint knows this flow's consent was just completed and
+		// does not re-force prompt=consent (a request object or pushed
+		// request cannot have its consent stripped from the carried form).
+		w.Header().Set("Location", "/oauth/authorize?"+rq+"&"+consentParam+"=done")
 		w.WriteHeader(http.StatusFound)
 	case "deny":
 		qp, _ := oauth.ParseParams(rq)

@@ -44,11 +44,106 @@ func TestAuthorizePromptLoginForcesReauthentication(t *testing.T) {
 	}
 }
 
-func TestAuthorizePromptCarriedAcrossLogin(t *testing.T) {
+func TestAuthorizePromptConsentStrippedFromCarriedQuery(t *testing.T) {
 	e := newHandlerEnv(t)
+	// prompt=consent is one-shot: it is stripped from the carried query so
+	// that after a login detour the request does not re-force consent.
 	rec := e.get("/oauth/authorize?" + authQuery("client-a", callback, map[string]string{"prompt": "consent"}))
-	if rq := location(t, rec).Query().Get("return_query"); !strings.Contains(rq, "prompt=consent") {
-		t.Fatalf("return_query = %q, want prompt carried", rq)
+	loc := location(t, rec)
+	if loc.Path != "/auth/login" {
+		t.Fatalf("anonymous prompt=consent Location = %q, want the login page", loc)
+	}
+	if rq := loc.Query().Get("return_query"); strings.Contains(rq, "prompt") {
+		t.Fatalf("return_query = %q, want one-shot prompt=consent stripped", rq)
+	}
+}
+
+// prompt is validated as a space-delimited set over none/login/consent/
+// select_account. An unknown value, or none combined with any other value, is
+// invalid_request delivered to the validated redirect URI with state and iss.
+func TestAuthorizePromptRejectsInvalidValues(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"unknown", "bogus"},
+		{"none with login", "none login"},
+		{"none with consent", "consent none"},
+		{"none with select_account", "none select_account"},
+		{"unknown among valid", "login bogus"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHandlerEnv(t)
+			c := e.login(t)
+			rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{
+				"prompt": tc.val, "state": "s-bad",
+			}), cookie(c))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302; body %q", rec.Code, rec.Body.String())
+			}
+			loc := location(t, rec)
+			if loc.Query().Get("error") != "invalid_request" ||
+				loc.Query().Get("state") != "s-bad" ||
+				loc.Query().Get("iss") == "" ||
+				loc.Query().Has("code") {
+				t.Fatalf("Location = %q, want invalid_request with state and iss", loc)
+			}
+		})
+	}
+}
+
+// select_account is treated like login: a live session is forced to
+// re-authenticate even when an approval is stored (single-account server).
+func TestAuthorizePromptSelectAccountForcesReauthentication(t *testing.T) {
+	e := newHandlerEnv(t)
+	c := e.login(t)
+	approveClient(t, e.store, "user-1", "client-a")
+	rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"prompt": "select_account"}), cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/login" || loc.Host != "" || strings.Contains(loc.String(), "code=") {
+		t.Fatalf("Location = %q, want the login page (select_account forces re-auth) and no code", loc)
+	}
+	rq := loc.Query().Get("return_query")
+	if rq == "" || strings.Contains(rq, "prompt") {
+		t.Fatalf("return_query = %q, want the request without the one-shot prompt=select_account", rq)
+	}
+}
+
+// prompt=consent forces the approval page even when an approval is already
+// stored; after an approve the same request issues a code without re-forcing
+// consent (one-shot: the carried return query drops consent).
+func TestAuthorizePromptConsentForcesApprovalEvenWhenStored(t *testing.T) {
+	e := newHandlerEnv(t)
+	c := e.login(t)
+	approveClient(t, e.store, "user-1", "client-a")
+	// With a stored approval and no prompt, the code is issued directly.
+	if rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, nil), cookie(c)); !strings.Contains(rec.Header().Get("Location"), "code=") {
+		t.Fatalf("stored approval should skip consent, got %q", rec.Header().Get("Location"))
+	}
+	// prompt=consent forces the page despite the stored approval.
+	rec := e.get("/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"prompt": "consent"}), cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/consent" || loc.Host != "" {
+		t.Fatalf("Location = %q, want the same-origin approval page despite a stored approval", loc)
+	}
+	// The carried return_query must not carry prompt=consent (one-shot).
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("approval page = %d %s", page.Code, page.Body.String())
+	}
+	f := consentFields(t, page.Body.String())
+	if strings.Contains(f.Get("return_query"), "prompt") {
+		t.Fatalf("return_query = %q, want prompt=consent stripped", f.Get("return_query"))
+	}
+	f.Set("decision", "approve")
+	approved := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if approved.Code != http.StatusFound {
+		t.Fatalf("approve = %d %s", approved.Code, approved.Body.String())
+	}
+	// Post-approval authorize issues a code directly (no consent loop).
+	done := e.get(approved.Header().Get("Location"), cookie(c))
+	if got := location(t, done); got.Host != "client.example" || got.Query().Get("code") == "" || got.Path == "/auth/consent" {
+		t.Fatalf("after approval Location = %q, want a code with no consent loop", got)
 	}
 }
 
