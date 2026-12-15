@@ -27,6 +27,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
+	"github.com/ianlintner/go-oauth2-server/internal/session"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
 
@@ -462,6 +463,17 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		return "", oauth.ServerError(err)
 	}
 	return code, nil
+}
+
+// ConsumeReauthBinding atomically spends a max_age re-authentication binding
+// at the moment a code is issued under it, so the continuation that proves a
+// fresh login can mint at most one code however many times it is replayed
+// within the reauth TTL. bindingHash is a hash of the binding token (never the
+// token itself). It returns oauth.ErrAlreadyConsumed when this binding already
+// oversaw a code; the caller then treats the login as not yet re-done.
+func (s *Service) ConsumeReauthBinding(ctx context.Context, bindingHash string) error {
+	now := s.clock.Now()
+	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
 }
 
 // newGrantID returns a fresh random grant id (128 bits, never client-supplied).

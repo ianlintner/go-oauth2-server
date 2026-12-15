@@ -190,6 +190,9 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
+	if h.spendReauth(w, r, p, req, redirectURI) {
+		return
+	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
@@ -282,7 +285,16 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	if p.Has(reauthParam) {
 		consentQuery.Set(reauthParam, p.Get(reauthParam))
 	}
-	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), "", "", strings.Fields(pre.Prompt)) {
+	// prompt=none forbids interactive consent: a missing approval must be
+	// delivered to the relying party at the pushed redirect URI (already
+	// re-validated by PreviewPushed) with state and iss, exactly like
+	// login_required. For every other case the pushed redirect URI is not
+	// shown to the user, so approval failures are reported locally instead.
+	redirectURI, state := "", ""
+	if slices.Contains(strings.Fields(pre.Prompt), "none") {
+		redirectURI, state = pre.RedirectURI, pre.State
+	}
+	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), redirectURI, state, strings.Fields(pre.Prompt)) {
 		return
 	}
 	req, err := h.svc.RedeemPushed(r.Context(), clientID, requestURI)
@@ -292,6 +304,9 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	}
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
+	if h.spendReauth(w, r, p, req, req.RedirectURI) {
+		return
+	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.State, err)
@@ -428,6 +443,41 @@ func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, p 
 	return now.Unix()-info.AuthTime.Unix() > maxAge
 }
 
+// spendReauth consumes the single-use re-authentication binding for a
+// max_age=0 request at the moment its code would be issued, so a replayed
+// continuation cannot mint a second code from the same fresh login. It reports
+// done=true with a response already written when the binding was already spent
+// (a replay) or the store failed; the caller then must not issue a code.
+// Requests that did not demand a max_age=0 re-authentication (no binding) are
+// left untouched.
+func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oauth.Params, req authcode.AuthRequest, redirectURI string) (done bool) {
+	if !req.HasMaxAge || req.MaxAge != 0 {
+		return false
+	}
+	tok := p.Get(reauthParam)
+	if tok == "" {
+		// A max_age=0 request can only have passed maxAgeReauthRequired with
+		// a verified binding; reaching here without one is a defensive bug
+		// guard: demand the re-authentication again rather than minting a
+		// token for an unproven login.
+		h.redirectToLogin(w, p, true)
+		return true
+	}
+	if err := h.svc.ConsumeReauthBinding(r.Context(), h.sessions.ReauthBindingHash(tok)); err == nil {
+		return false
+	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
+		// This binding already oversaw a code: the continuation was replayed.
+		// max_age=0 ≡ prompt=login, so demand a fresh login instead of a code.
+		h.redirectToLogin(w, p, true)
+		return true
+	} else {
+		// Store failure: fail closed, never issue a code under an unspent
+		// (and therefore replayable) binding.
+		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
+		return true
+	}
+}
+
 // redirectToLogin sends the browser to the login form carrying the request.
 // When the request demanded max_age a fresh re-authentication demand is minted
 // now and replaces any previous _reauth in the carried query (a renewal never
@@ -439,7 +489,10 @@ func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, p 
 func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, p oauth.Params, hasMaxAge bool) {
 	rq := canonicalQuery(p)
 	if hasMaxAge {
-		rq = replaceReauth(rq, h.sessions.ReauthProof())
+		// The demand is signed together with the request fingerprint computed
+		// here, so the login handler cannot substitute a different request
+		// for the one that demanded re-authentication.
+		rq = replaceReauth(rq, h.sessions.ReauthProof(reauthRequestID(p)))
 	}
 	h.setPendingReturnCookie(w, rq)
 	w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(rq))

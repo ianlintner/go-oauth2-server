@@ -285,23 +285,23 @@ func TestReauthProofRoundTripAndTamper(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
 	m := newManager(t, clk, true)
 
-	nonce, ok := m.ParseReauthProof(m.ReauthProof())
-	if !ok || nonce == "" {
-		t.Fatalf("proof did not parse to a nonce: %q ok=%v", nonce, ok)
+	nonce, reqID, ok := m.ParseReauthProof(m.ReauthProof("req-a"))
+	if !ok || nonce == "" || reqID != "req-a" {
+		t.Fatalf("proof did not parse to the nonce and request id: %q %q ok=%v", nonce, reqID, ok)
 	}
 	// Two distinct demands carry distinct nonces (never a clock value).
-	if a, _ := m.ParseReauthProof(m.ReauthProof()); a == nonce {
+	if a, _, _ := m.ParseReauthProof(m.ReauthProof("req-a")); a == nonce {
 		t.Fatal("two demands produced the same nonce")
 	}
 	// A forged or truncated token never verifies.
-	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof() + "x"} {
-		if n, ok := m.ParseReauthProof(tok); ok {
+	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof("req-a") + "x"} {
+		if n, _, ok := m.ParseReauthProof(tok); ok {
 			t.Fatalf("token %q parsed to %q, want refused", tok, n)
 		}
 	}
 	// A proof signed by a different key is refused.
 	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
-	if n, ok := m.ParseReauthProof(other.ReauthProof()); ok {
+	if n, _, ok := m.ParseReauthProof(other.ReauthProof("req-a")); ok {
 		t.Fatalf("foreign-key proof parsed to %q, want refused", n)
 	}
 }
@@ -313,7 +313,7 @@ func TestReauthBindingBindsToExactSession(t *testing.T) {
 	if !ok {
 		t.Fatal("no session")
 	}
-	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
 	const req = "req-a"
 	binding := m.ReauthBinding(nonce, info, req)
 	if !m.VerifyReauthBinding(binding, info, req) {
@@ -350,7 +350,7 @@ func TestReauthBindingExpires(t *testing.T) {
 	if !ok {
 		t.Fatal("no session")
 	}
-	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
 	binding := m.ReauthBinding(nonce, info, "req-a")
 	if !m.VerifyReauthBinding(binding, info, "req-a") {
 		t.Fatal("binding must verify while fresh")
@@ -372,7 +372,7 @@ func TestReauthBindingRejectsDifferentRequest(t *testing.T) {
 	if !ok {
 		t.Fatal("no session")
 	}
-	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
 	a := m.ReauthBinding(nonce, info, "req-a")
 	if !m.VerifyReauthBinding(a, info, "req-a") {
 		t.Fatal("binding must verify for its own request")
@@ -385,11 +385,31 @@ func TestReauthBindingRejectsDifferentRequest(t *testing.T) {
 func TestReauthProofExpires(t *testing.T) {
 	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
 	m := newManager(t, clk, true)
-	proof := m.ReauthProof()
+	proof := m.ReauthProof("req-a")
 	// Advance past reauthTTL: the same signed proof is now stale.
 	clk.t = clk.t.Add(16 * time.Minute)
-	if n, ok := m.ParseReauthProof(proof); ok {
+	if n, _, ok := m.ParseReauthProof(proof); ok {
 		t.Fatalf("stale proof parsed to %q, want refused", n)
+	}
+}
+
+// The demand is signed together with the request fingerprint, so a proof
+// minted for one request cannot be re-used for another: ParseReauthProof
+// returns the fingerprint that was signed at mint time, and a proof never
+// yields a different request id than the one it was minted for.
+func TestReauthProofCarriesTheRequestFingerprint(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	nonceA, idA, ok := m.ParseReauthProof(m.ReauthProof("req-a"))
+	if !ok || idA != "req-a" {
+		t.Fatalf("proof = nonce %q id %q ok %v, want id req-a", nonceA, idA, ok)
+	}
+	nonceB, idB, ok := m.ParseReauthProof(m.ReauthProof("req-b"))
+	if !ok || idB != "req-b" {
+		t.Fatalf("proof = nonce %q id %q ok %v, want id req-b", nonceB, idB, ok)
+	}
+	if nonceA == nonceB || idA == idB {
+		t.Fatal("two distinct requests must yield distinct nonces and request ids")
 	}
 }
 

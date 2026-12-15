@@ -349,6 +349,19 @@ type JWTReplayRepository interface {
 	InsertIfAbsent(ctx context.Context, scope, jti string, now, expiresAt time.Time) error
 }
 
+// ReauthRepository makes a re-authentication binding single use: the exact
+// binding that oversaw one successful max_age re-authentication may issue at
+// most one code, however many times its continuation is replayed within the
+// binding's validity window. An entry lives until expiresAt (the reauth TTL);
+// expired entries may be burned again.
+type ReauthRepository interface {
+	// ConsumeReauth atomically claims a binding by its hash. Exactly one of
+	// any number of concurrent callers succeeds; a second claim returns
+	// ErrAlreadyConsumed. An unexpired entry means the binding was already
+	// spent. now is caller-supplied so expiry is deterministic in tests.
+	ConsumeReauth(ctx context.Context, bindingHash string, now, expiresAt time.Time) error
+}
+
 // Session is a server-side record of one resource-owner login. ID is an opaque
 // identifier (the session package stores a hash of the value in the cookie).
 // PublicID is a separate, random public sid for OIDC logout; it is never the
@@ -508,6 +521,7 @@ type Repositories interface {
 	Sessions() SessionRepository
 	TrustedIssuers() TrustedIssuerRepository
 	JWTReplays() JWTReplayRepository
+	Reauths() ReauthRepository
 }
 
 // Store is the storage port every adapter (SQLite now, PostgreSQL later)

@@ -133,13 +133,17 @@ func (m *Manager) CredentialCurrent(info Info, passwordHash string) bool {
 const reauthTTL = 15 * time.Minute
 
 // ReauthProof returns a signed, opaque, single-purpose re-authentication
-// demand. The payload is a fresh random nonce (never a clock value), so two
-// distinct authorization requests always receive distinct proofs. The
-// authorization endpoint places it in the login return query; the login
-// handler replaces it with a ReauthBinding bound to the exact session the
-// successful login just created. A minted-here-but-never-bound proof verifies
-// only as a demand, never as evidence that any login happened.
-func (m *Manager) ReauthProof() string {
+// demand for the exact authorization request identified by requestID. The
+// payload signs a fresh random nonce (never a clock value) together with the
+// request fingerprint, so two distinct authorization requests always receive
+// distinct proofs and a proof minted for one request cannot be replayed
+// against another. The authorization endpoint places it in the login return
+// query; the login handler verifies the proof (including its bound
+// fingerprint) and replaces it with a ReauthBinding bound to the exact session
+// the successful login just created and to that same fingerprint. A
+// minted-here-but-never-bound proof verifies only as a demand, never as
+// evidence that any login happened.
+func (m *Manager) ReauthProof(requestID string) string {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		// rand.Read can only fail on a broken CSPRNG; there is no token
@@ -147,44 +151,46 @@ func (m *Manager) ReauthProof() string {
 		return ""
 	}
 	encoded := b64.EncodeToString(nonce)
-	payload := b64.EncodeToString([]byte("v1|" + encoded + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
+	payload := b64.EncodeToString([]byte("v1|" + encoded + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
 	return payload + "." + m.sign("reauth|"+payload)
 }
 
-// ParseReauthProof verifies a ReauthProof token's signature, nonce and expiry
-// and returns its nonce, or false when it is absent, malformed, forged or
-// older than reauthTTL. The login handler uses the returned nonce to mint the
-// ReauthBinding that proves the successful login satisfied this demand.
-func (m *Manager) ParseReauthProof(token string) (string, bool) {
+// ParseReauthProof verifies a ReauthProof token's signature, nonce, bound
+// request fingerprint and expiry and returns its nonce and the requestID it
+// was minted for, or false when it is absent, malformed, forged or older than
+// reauthTTL. The login handler uses the returned nonce to mint the ReauthBinding
+// and the returned requestID (never a fingerprint recomputed from the posted
+// query) to bind that login to the exact request the demand named.
+func (m *Manager) ParseReauthProof(token string) (nonce, requestID string, ok bool) {
 	if token == "" {
-		return "", false
+		return "", "", false
 	}
 	payload, mac, ok := strings.Cut(token, ".")
 	if !ok || payload == "" || mac == "" {
-		return "", false
+		return "", "", false
 	}
 	if !hmac.Equal([]byte(mac), []byte(m.sign("reauth|"+payload))) {
-		return "", false
+		return "", "", false
 	}
 	raw, err := b64.DecodeString(payload)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	parts := strings.Split(string(raw), "|")
-	if len(parts) != 3 || parts[0] != "v1" || parts[1] == "" {
-		return "", false
+	if len(parts) != 4 || parts[0] != "v1" || parts[1] == "" || parts[2] == "" {
+		return "", "", false
 	}
-	minted, err := strconv.ParseInt(parts[2], 10, 64)
+	minted, err := strconv.ParseInt(parts[3], 10, 64)
 	if err != nil || minted < 0 {
-		return "", false
+		return "", "", false
 	}
 	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
-		return "", false
+		return "", "", false
 	}
 	if _, err := b64.DecodeString(parts[1]); err != nil || len(parts[1]) != b64.EncodedLen(16) {
-		return "", false
+		return "", "", false
 	}
-	return parts[1], true
+	return parts[1], parts[2], true
 }
 
 // ReauthBinding seals a successful login onto a specific re-authentication
@@ -245,6 +251,22 @@ func (m *Manager) VerifyReauthBinding(token string, info Info, requestID string)
 	}
 	return true
 }
+
+// ReauthBindingHash returns the single-use key a verified ReauthBinding is
+// consumed under: a hash of the binding token, so the reauth repository never
+// stores the token itself. The authorization endpoint consumes it (atomically,
+// via the store) at the moment it issues the code, so however many times the
+// same continuation is replayed within reauthTTL, at most one code is minted.
+func (m *Manager) ReauthBindingHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return b64.EncodeToString(sum[:])
+}
+
+// ReauthTTL is how long a re-authentication demand/binding stays honourable
+// before the ordinary max_age elapsed check is enforced again. It is exported
+// so the code-issuance path can bound the single-use binding to the same
+// window.
+func ReauthTTL() time.Duration { return reauthTTL }
 
 // ReturnToken seals a post-login return query into a short-lived opaque token
 // that the login form can echo back without the runner ever posting the query

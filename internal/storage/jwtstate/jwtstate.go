@@ -189,3 +189,33 @@ func (r *JWTReplayRepo) InsertIfAbsent(ctx context.Context, scope, jti string, n
 	}
 	return nil
 }
+
+// ReauthRepo makes a re-authentication binding single use across replicas and
+// restarts: consuming the same binding hash twice returns ErrAlreadyConsumed,
+// so however many times the post-login continuation is replayed, at most one
+// code can be issued. Entries live until expiresAt (the reauth TTL); expired
+// rows are pruned on the next consume so a later, genuinely new reauth can
+// reuse the hash.
+type ReauthRepo struct{ db DB }
+
+func NewReauthRepo(db DB) *ReauthRepo { return &ReauthRepo{db: db} }
+
+func (r *ReauthRepo) ConsumeReauth(ctx context.Context, bindingHash string, now, expiresAt time.Time) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM reauth_bindings WHERE expires_at <= ?`, now.UnixNano()); err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx,
+		`INSERT INTO reauth_bindings (binding_hash, expires_at) VALUES (?, ?)
+		 ON CONFLICT (binding_hash) DO NOTHING`, bindingHash, expiresAt.UnixNano())
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return oauth.ErrAlreadyConsumed
+	}
+	return nil
+}

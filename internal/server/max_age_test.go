@@ -639,3 +639,82 @@ func TestAuthorizePushedMaxAgeRotatedRedirectURINotRedirected(t *testing.T) {
 		t.Fatalf("must not redirect, got Location %q", rec.Header().Get("Location"))
 	}
 }
+
+// A completed max_age=0 authorization must not mint a second code from the
+// same re-authentication: the binding is single use. Replaying the exact
+// post-login continuation URL with the same fresh session must force another
+// login (max_age=0 ≡ prompt=login), never a code.
+func TestAuthorizeMaxAgeZeroBindingIsSingleUse(t *testing.T) {
+	e := newExtEnv(t, false) // conformance: login + token service for auth_time
+	// A user with a stored approval, so the post-login authorize issues a code
+	// directly (no consent detour to consume time).
+	_ = e.newUser(t, "user-2", "bob", "read") // create user; we re-login anonymously below
+	approveClient(t, e.store, "user-2", "client-a", "read")
+
+	// Anonymous GET authorize (max_age=0) → login detour with a minted proof.
+	rec := e.get("/oauth/authorize?" + authQuery("client-a", callback, map[string]string{"max_age": "0", "scope": "read"}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302; body %q", rec.Code, rec.Body.String())
+	}
+	pendingCookie := cookieFromResponse(t, rec)
+
+	// Login through the pending-return cookie (runner style: no return_query).
+	login := e.postForm("/auth/login", url.Values{"username": {"bob"}, "password": {"test-only-password"}}.Encode(), cookie(pendingCookie))
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %q", login.Code, login.Body.String())
+	}
+	back := location(t, login)
+	if !strings.Contains(back.String(), "_reauth=") {
+		t.Fatalf("login redirect %q lost the re-auth binding", back)
+	}
+	sessionCookie := cookieFromResponse(t, login)
+
+	// First presentation issues the code and spends the binding.
+	first := e.get(back.String(), cookie(sessionCookie))
+	if first.Code != http.StatusFound {
+		t.Fatalf("carried authorize = %d %q", first.Code, first.Body.String())
+	}
+	got := location(t, first)
+	if !strings.HasPrefix(got.String(), callback+"?") || got.Query().Get("code") == "" {
+		t.Fatalf("first Location = %q, want a code", got)
+	}
+
+	// Replaying the exact same continuation URL with the same session must not
+	// mint another code: the binding is spent, so max_age=0 re-authenticates.
+	replay := e.get(back.String(), cookie(sessionCookie))
+	if replay.Code != http.StatusFound {
+		t.Fatalf("replay = %d %q", replay.Code, replay.Body.String())
+	}
+	if got := location(t, replay); got.Path != "/auth/login" || strings.Contains(got.String(), "code=") {
+		t.Fatalf("replay Location = %q, want a login detour (binding spent), never a second code", got)
+	}
+}
+
+// A pushed request with prompt=none, a fresh session and no stored approval
+// must deliver consent_required to the relying party at the pushed redirect
+// URI (with state and iss), not as a local JSON error — prompt=none forbids
+// interactive consent and the error must reach the client callback.
+func TestAuthorizePushedPromptNoneMissingApprovalConsentRequiredRedirects(t *testing.T) {
+	e := newExtEnv(t, false)
+	rec := e.postForm("/oauth/par", parBody(map[string]string{"prompt": "none"}), basic("client-a", parPass))
+	if rec.Code != 201 {
+		t.Fatalf("par = %d %s", rec.Code, rec.Body.String())
+	}
+	ru := decode(t, rec)["request_uri"].(string)
+
+	// A fresh session with no stored approval for client-a.
+	c := e.newUser(t, "user-2", "bob", "read")
+
+	q := url.Values{"client_id": {"client-a"}, "request_uri": {ru}}.Encode()
+	rec = e.get("/oauth/authorize?"+q, cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("authorize = %d %s", rec.Code, rec.Body.String())
+	}
+	loc := location(t, rec)
+	if !strings.HasPrefix(loc.String(), callback+"?") ||
+		loc.Query().Get("error") != "consent_required" ||
+		loc.Query().Get("state") != "s-par" ||
+		loc.Query().Get("iss") == "" {
+		t.Fatalf("Location = %q, want callback with error=consent_required, state and iss", loc)
+	}
+}
