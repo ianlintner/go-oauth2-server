@@ -395,10 +395,10 @@ const consentParam = "_consent"
 // a request still carries. It is derived only from a parsed, strictly-validated
 // prompt parameter (see parsePrompt), so membership is exact.
 type promptSet struct {
-	none           bool
-	login          bool
-	selectAccount  bool
-	consent        bool
+	none          bool
+	login         bool
+	selectAccount bool
+	consent       bool
 }
 
 func newPromptSet(raw string) promptSet {
@@ -424,26 +424,11 @@ func newPromptSet(raw string) promptSet {
 // coincides with a login/select_account (parsePrompt rejects the combination).
 func (s promptSet) requiresLogin() bool { return s.login || s.selectAccount }
 
-// requiresConsent reports whether the prompt set demands the consent page.
-func (s promptSet) requiresConsent() bool { return s.consent }
-
 // dropLogin returns a copy with login and select_account consumed (the login
 // interaction being performed now satisfies them), leaving consent and none.
 func (s promptSet) dropLogin() promptSet {
 	s.login, s.selectAccount = false, false
 	return s
-}
-
-// dropConsent returns a copy with consent consumed (the consent interaction
-// being performed now satisfies it), leaving login/select_account and none.
-func (s promptSet) dropConsent() promptSet {
-	s.consent = false
-	return s
-}
-
-// empty reports whether no interactive prompt and no none remain.
-func (s promptSet) empty() bool {
-	return !s.none && !s.login && !s.selectAccount && !s.consent
 }
 
 // encode renders the set back to the canonical space-delimited form, dropping
