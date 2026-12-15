@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -156,7 +158,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	// for max_age=0 (which is otherwise equivalent to prompt=login and would
 	// loop at second granularity) — a positive max_age is always re-checked
 	// against the clock right here, so delayed consent cannot mint a stale code.
-	if loggedIn && req.HasMaxAge && h.maxAgeReauthRequired(info, req.MaxAge, p.Get(reauthParam)) {
+	if loggedIn && req.HasMaxAge && h.maxAgeReauthRequired(info, req.MaxAge, p) {
 		loggedIn = false
 	}
 	if !loggedIn {
@@ -248,7 +250,7 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	// login to this flow with the same signed re-authentication binding. Push
 	// time alone never satisfies max_age (a session created after the push but
 	// unrelated to this flow is still subject to the elapsed bound).
-	if loggedIn && pre.HasMaxAge && h.maxAgeReauthRequired(info, pre.MaxAge, p.Get(reauthParam)) {
+	if loggedIn && pre.HasMaxAge && h.maxAgeReauthRequired(info, pre.MaxAge, p) {
 		loggedIn = false
 	}
 	if !loggedIn {
@@ -340,6 +342,24 @@ func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err
 // elapsed check.
 const reauthParam = "_reauth"
 
+// reauthRequestID returns a stable fingerprint of the authorization request that
+// a re-authentication binding must match: a hash of the canonical query with the
+// internal _reauth proof parameter removed. Two presentations of the same
+// request produce the same ID; a request that differs in any actual parameter
+// (client, redirect_uri, scope, max_age, ...) produces a different one, so a
+// binding minted for one request cannot satisfy another.
+func reauthRequestID(p oauth.Params) string {
+	v := url.Values{}
+	for _, name := range authorizeParamNames {
+		if name == reauthParam || !p.Has(name) {
+			continue
+		}
+		v.Set(name, p.Get(name))
+	}
+	sum := sha256.Sum256([]byte(v.Encode()))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
 // fromParams returns the value of a single named parameter from an encoded
 // query string, or "" when it is absent. It is used to read the internal
 // reauthParam back out of a carried query without disturbing the rest.
@@ -391,7 +411,7 @@ func replaceReauth(encoded, value string) string {
 // A positive max_age always falls through to the elapsed check: the binding
 // never shortcuts a positive age limit, so a consent detour that outlives the
 // bound re-authenticates instead of minting a stale code.
-func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, reauthToken string) bool {
+func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, p oauth.Params) bool {
 	if info.AuthTime.IsZero() {
 		return true
 	}
@@ -401,8 +421,9 @@ func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, re
 	}
 	if maxAge == 0 {
 		// max_age=0 ≡ prompt=login: without a verified binding to the exact
-		// session this flow's login created, re-authenticate regardless of age.
-		return !h.sessions.VerifyReauthBinding(reauthToken, info)
+		// session AND exact request this flow's login created, re-authenticate
+		// regardless of age.
+		return !h.sessions.VerifyReauthBinding(p.Get(reauthParam), info, reauthRequestID(p))
 	}
 	return now.Unix()-info.AuthTime.Unix() > maxAge
 }

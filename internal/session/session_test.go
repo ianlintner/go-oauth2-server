@@ -314,23 +314,71 @@ func TestReauthBindingBindsToExactSession(t *testing.T) {
 		t.Fatal("no session")
 	}
 	nonce, _ := m.ParseReauthProof(m.ReauthProof())
-	binding := m.ReauthBinding(nonce, info)
-	if !m.VerifyReauthBinding(binding, info) {
-		t.Fatal("binding must verify for the exact session")
+	const req = "req-a"
+	binding := m.ReauthBinding(nonce, info, req)
+	if !m.VerifyReauthBinding(binding, info, req) {
+		t.Fatal("binding must verify for the exact session and request")
 	}
 	// A different session (same user, new login) must not satisfy it.
 	otherInfo, ok := m.Lookup(request(issue(t, m, "alice")))
 	if !ok {
 		t.Fatal("no second session")
 	}
-	if m.VerifyReauthBinding(binding, otherInfo) {
+	if m.VerifyReauthBinding(binding, otherInfo, req) {
 		t.Fatal("binding verified for a different session's record id")
+	}
+	// A different request id must not satisfy it (the binding is tied to the
+	// exact authorization request that demanded the re-authentication).
+	if m.VerifyReauthBinding(binding, info, "req-b") {
+		t.Fatal("binding verified for a different request id")
 	}
 	// A forged, truncated or foreign-key binding never verifies.
 	for _, tok := range []string{"", "garbage", "a.b", binding + "x"} {
-		if m.VerifyReauthBinding(tok, info) {
+		if m.VerifyReauthBinding(tok, info, req) {
 			t.Fatalf("token %q verified, want refused", tok)
 		}
+	}
+}
+
+// A re-authentication binding must expire: once its demand is older than
+// reauthTTL it must no longer fast-track the max_age=0 re-authentication,
+// otherwise a captured continuation could be replayed hours later.
+func TestReauthBindingExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	binding := m.ReauthBinding(nonce, info, "req-a")
+	if !m.VerifyReauthBinding(binding, info, "req-a") {
+		t.Fatal("binding must verify while fresh")
+	}
+	// Advance past reauthTTL: the same signed binding is now stale.
+	clk.t = clk.t.Add(16 * time.Minute)
+	if m.VerifyReauthBinding(binding, info, "req-a") {
+		t.Fatal("stale binding verified, want refused")
+	}
+}
+
+// A re-authentication binding minted for one request must not satisfy a
+// different request, even with the same session: it is bound to the exact
+// authorization request that demanded the re-authentication.
+func TestReauthBindingRejectsDifferentRequest(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _ := m.ParseReauthProof(m.ReauthProof())
+	a := m.ReauthBinding(nonce, info, "req-a")
+	if !m.VerifyReauthBinding(a, info, "req-a") {
+		t.Fatal("binding must verify for its own request")
+	}
+	if m.VerifyReauthBinding(a, info, "req-b") {
+		t.Fatal("binding for req-a verified against req-b")
 	}
 }
 

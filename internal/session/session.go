@@ -188,22 +188,26 @@ func (m *Manager) ParseReauthProof(token string) (string, bool) {
 }
 
 // ReauthBinding seals a successful login onto a specific re-authentication
-// demand: it records that the session identified by recordID (authenticated at
-// authTime) satisfied the demand carried by nonce. The login handler mints it
-// immediately after Issue and swaps it in for the demand in the return query,
-// so the post-login authorization request can recognise the exact login it
-// just demanded and no other.
-func (m *Manager) ReauthBinding(nonce string, info Info) string {
-	payload := b64.EncodeToString([]byte("b1|" + nonce + "|" + info.RecordID + "|" + info.AuthTime.UTC().Format(time.RFC3339Nano)))
+// demand and a specific authorization request: it records that the session
+// identified by recordID (authenticated at authTime) satisfied the demand
+// carried by nonce, for the request identified by requestID, and was minted
+// now. The login handler mints it immediately after Issue and swaps it in for
+// the demand in the return query, so the post-login authorization request can
+// recognise the exact login it just demanded and no other.
+func (m *Manager) ReauthBinding(nonce string, info Info, requestID string) string {
+	payload := b64.EncodeToString([]byte("b1|" + nonce + "|" + info.RecordID + "|" + info.AuthTime.UTC().Format(time.RFC3339Nano) + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
 	return payload + "." + m.sign("reauthbind|"+payload)
 }
 
 // VerifyReauthBinding reports whether token is a ReauthBinding whose recorded
 // session exactly matches info (same record id and the very auth time that
-// login was issued with), and whose demand is still within reauthTTL. It is
-// the proof that a specific, successful login satisfied a specific demand —
-// never merely that some session was created after some instant.
-func (m *Manager) VerifyReauthBinding(token string, info Info) bool {
+// login was issued with), whose demand was minted for exactly requestID, and
+// whose demand is still within reauthTTL. It is the proof that a specific,
+// successful login satisfied a specific demand for a specific request — never
+// merely that some session was created after some instant. The mint time is
+// enforced against the clock so a binding cannot be replayed hours later to
+// fast-track a stale session past a max_age re-authentication demand.
+func (m *Manager) VerifyReauthBinding(token string, info Info, requestID string) bool {
 	if token == "" {
 		return false
 	}
@@ -219,7 +223,7 @@ func (m *Manager) VerifyReauthBinding(token string, info Info) bool {
 		return false
 	}
 	parts := strings.Split(string(raw), "|")
-	if len(parts) != 4 || parts[0] != "b1" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+	if len(parts) != 6 || parts[0] != "b1" || parts[1] == "" || parts[2] == "" || parts[3] == "" || parts[4] == "" || parts[5] == "" {
 		return false
 	}
 	if parts[2] != info.RecordID {
@@ -227,6 +231,16 @@ func (m *Manager) VerifyReauthBinding(token string, info Info) bool {
 	}
 	at, err := time.Parse(time.RFC3339Nano, parts[3])
 	if err != nil || !at.Equal(info.AuthTime) {
+		return false
+	}
+	if !hmac.Equal([]byte(parts[4]), []byte(requestID)) {
+		return false
+	}
+	minted, err := strconv.ParseInt(parts[5], 10, 64)
+	if err != nil || minted < 0 {
+		return false
+	}
+	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
 		return false
 	}
 	return true
