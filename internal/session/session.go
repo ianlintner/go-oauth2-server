@@ -184,7 +184,7 @@ func (m *Manager) ParseReauthProof(token string) (nonce, requestID string, ok bo
 	if err != nil || minted < 0 {
 		return "", "", false
 	}
-	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
+	if elapsed := m.clock.Now().Unix() - minted; elapsed < 0 || elapsed >= int64(reauthTTL/time.Second) {
 		return "", "", false
 	}
 	if _, err := b64.DecodeString(parts[1]); err != nil || len(parts[1]) != b64.EncodedLen(16) {
@@ -246,19 +246,36 @@ func (m *Manager) VerifyReauthBinding(token string, info Info, requestID string)
 	if err != nil || minted < 0 {
 		return false
 	}
-	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
+	if elapsed := m.clock.Now().Unix() - minted; elapsed < 0 || elapsed >= int64(reauthTTL/time.Second) {
 		return false
 	}
 	return true
 }
 
+// ReauthDemandHash returns the single-use key a ReauthProof demand is consumed
+// under at login submission so the same demand nonce can mint at most one
+// ReauthBinding.
+func (m *Manager) ReauthDemandHash(nonce string) string {
+	sum := sha256.Sum256([]byte("reauthdemand|" + nonce))
+	return b64.EncodeToString(sum[:])
+}
+
 // ReauthBindingHash returns the single-use key a verified ReauthBinding is
-// consumed under: a hash of the binding token, so the reauth repository never
-// stores the token itself. The authorization endpoint consumes it (atomically,
-// via the store) at the moment it issues the code, so however many times the
-// same continuation is replayed within reauthTTL, at most one code is minted.
+// consumed under: a domain-separated hash of the stable demand nonce carried
+// inside the binding (never the timestamped binding string), so repeating a
+// login or replaying any binding derived from the same demand maps to the exact
+// same single-use key.
 func (m *Manager) ReauthBindingHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
+	if payload, mac, ok := strings.Cut(token, "."); ok && payload != "" && mac != "" && hmac.Equal([]byte(mac), []byte(m.sign("reauthbind|"+payload))) {
+		if raw, err := b64.DecodeString(payload); err == nil {
+			parts := strings.Split(string(raw), "|")
+			if len(parts) == 6 && parts[0] == "b1" && parts[1] != "" {
+				sum := sha256.Sum256([]byte("reauthbind|" + parts[1]))
+				return b64.EncodeToString(sum[:])
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte("reauthbind-raw|" + token))
 	return b64.EncodeToString(sum[:])
 }
 
@@ -320,7 +337,7 @@ func (m *Manager) ParseConsentProof(token string) (nonce, requestID string, ok b
 	if err != nil || minted < 0 {
 		return "", "", false
 	}
-	if m.clock.Now().Unix()-minted > int64(consentTTL/time.Second) {
+	if elapsed := m.clock.Now().Unix() - minted; elapsed < 0 || elapsed >= int64(consentTTL/time.Second) {
 		return "", "", false
 	}
 	if _, err := b64.DecodeString(parts[1]); err != nil || len(parts[1]) != b64.EncodedLen(16) {
@@ -374,19 +391,36 @@ func (m *Manager) VerifyConsentBinding(token, recordID, requestID string) bool {
 	if err != nil || minted < 0 {
 		return false
 	}
-	if m.clock.Now().Unix()-minted > int64(consentTTL/time.Second) {
+	if elapsed := m.clock.Now().Unix() - minted; elapsed < 0 || elapsed >= int64(consentTTL/time.Second) {
 		return false
 	}
 	return true
 }
 
+// ConsentDemandHash returns the single-use key a ConsentProof demand is
+// consumed under at consent submission so repeating an approval POST with the
+// same form cannot mint a second ConsentBinding (even at a later timestamp).
+func (m *Manager) ConsentDemandHash(nonce string) string {
+	sum := sha256.Sum256([]byte("consentdemand|" + nonce))
+	return b64.EncodeToString(sum[:])
+}
+
 // ConsentBindingHash returns the single-use key a verified ConsentBinding is
-// consumed under: a hash of the binding token, so the single-use repository
-// never stores the token itself. It is consumed atomically at the moment the
-// post-approval authorize issues the code, so a replayed continuation cannot
-// mint a second code from the same consent.
+// consumed under: a domain-separated hash of the stable demand nonce carried
+// inside the binding (never the timestamped binding string), so a replayed
+// continuation or a second binding derived from the same demand always maps to
+// the exact same single-use key.
 func (m *Manager) ConsentBindingHash(token string) string {
-	sum := sha256.Sum256([]byte(token))
+	if payload, mac, ok := strings.Cut(token, "."); ok && payload != "" && mac != "" && hmac.Equal([]byte(mac), []byte(m.sign("consentbind|"+payload))) {
+		if raw, err := b64.DecodeString(payload); err == nil {
+			parts := strings.Split(string(raw), "|")
+			if len(parts) == 5 && parts[0] == "d1" && parts[1] != "" {
+				sum := sha256.Sum256([]byte("consentbind|" + parts[1]))
+				return b64.EncodeToString(sum[:])
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte("consentbind-raw|" + token))
 	return b64.EncodeToString(sum[:])
 }
 
@@ -430,7 +464,7 @@ func (m *Manager) VerifyReturnToken(token string) (string, bool) {
 	if err != nil || sec < 0 {
 		return "", false
 	}
-	if m.clock.Now().Unix()-sec > int64(reauthTTL/time.Second) {
+	if elapsed := m.clock.Now().Unix() - sec; elapsed < 0 || elapsed >= int64(reauthTTL/time.Second) {
 		return "", false
 	}
 	return body, true

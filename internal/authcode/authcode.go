@@ -533,22 +533,40 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 // within the reauth TTL. bindingHash is a hash of the binding token (never the
 // token itself). It returns oauth.ErrAlreadyConsumed when this binding already
 // oversaw a code; the caller then treats the login as not yet re-done.
+// bindingExpiryMargin keeps spent demand/binding records in the store slightly
+// past the strict token TTL so sub-second truncation or exact-boundary checks
+// can never prune a spent row while the corresponding token is still verifiable.
+const bindingExpiryMargin = time.Minute
+
 func (s *Service) ConsumeReauthBinding(ctx context.Context, bindingHash string) error {
 	now := s.clock.Now()
-	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
+	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()+bindingExpiryMargin))
+}
+
+// ConsumeReauthDemand atomically spends a ReauthProof demand nonce at login
+// submission so repeating the same login form cannot mint a second binding.
+func (s *Service) ConsumeReauthDemand(ctx context.Context, demandHash string) error {
+	now := s.clock.Now()
+	return s.store.Reauths().ConsumeReauth(ctx, demandHash, now, now.Add(session.ReauthTTL()+bindingExpiryMargin))
 }
 
 // ConsumeConsentBinding atomically spends a prompt=consent completion binding
 // at the moment a code is issued under it, so the post-approval continuation
 // that proves the consent just happened can mint at most one code however many
-// times it is replayed within the consent TTL. bindingHash is a hash of the
-// binding token (never the token itself), stored in the same single-use
-// repository the re-authentication bindings use. It returns
-// oauth.ErrAlreadyConsumed on a replay; the caller then treats the consent as
-// not yet completed and re-forces the approval page.
+// times it is replayed within the consent TTL. bindingHash is a domain-separated
+// hash of the stable demand nonce, stored in the same single-use repository the
+// re-authentication bindings use. It returns oauth.ErrAlreadyConsumed on a
+// replay; the caller then treats the consent as not yet completed.
 func (s *Service) ConsumeConsentBinding(ctx context.Context, bindingHash string) error {
 	now := s.clock.Now()
-	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
+	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()+bindingExpiryMargin))
+}
+
+// ConsumeConsentDemand atomically spends a ConsentProof demand nonce at consent
+// submission so repeating the same approval POST cannot mint a second binding.
+func (s *Service) ConsumeConsentDemand(ctx context.Context, demandHash string) error {
+	now := s.clock.Now()
+	return s.store.Reauths().ConsumeReauth(ctx, demandHash, now, now.Add(session.ReauthTTL()+bindingExpiryMargin))
 }
 
 // newGrantID returns a fresh random grant id (128 bits, never client-supplied).

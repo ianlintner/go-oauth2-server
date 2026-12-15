@@ -805,3 +805,208 @@ func TestPARPromptConsentDenyRedirectsAccessDenied(t *testing.T) {
 		t.Fatalf("deny Location = %q, want access_denied to the callback with state and iss", deniedLoc)
 	}
 }
+
+// Combining login and select_account in a by-value request object must still
+// demand re-authentication (and return access_denied when login is disabled):
+// the task-scope §4 exemption applies ONLY to prompt=login without
+// select_account. Furthermore, a completed by-value JAR select_account binding
+// is single-use and cannot mint a second code on replay.
+func TestRequestObjectPromptLoginAndSelectAccountNotExemptAndSingleUse(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	c := e.login(t)
+	obj := e.signed(t, func(m map[string]any) { m["prompt"] = "login select_account" })
+	q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}.Encode()
+
+	// With login disabled, select_account cannot be satisfied -> access_denied.
+	off := e.withoutLogin()
+	refused := off.get("/oauth/authorize?"+q, cookie(c))
+	if loc := location(t, refused); loc.Host != "client.example" || loc.Query().Get("error") != "access_denied" || loc.Query().Has("code") {
+		t.Fatalf("disabled-login Location = %q, want access_denied without code", loc)
+	}
+
+	// With login enabled, forces re-authentication.
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/login" || loc.Query().Has("code") {
+		t.Fatalf("Location = %q, want /auth/login", loc)
+	}
+	rq := loc.Query().Get("return_query")
+	login := e.postForm("/auth/login", url.Values{
+		"username": {"alice"}, "password": {"test-only-password"}, "return_query": {rq},
+	}.Encode())
+	if login.Code != http.StatusFound {
+		t.Fatalf("login = %d %s", login.Code, login.Body.String())
+	}
+	freshCookie := cookieFromResponse(t, login)
+	back := location(t, login)
+	done := e.get(back.String(), cookie(freshCookie))
+	if got := location(t, done); got.Host != "client.example" || got.Query().Get("code") == "" {
+		t.Fatalf("post-login Location = %q, want a code", got)
+	}
+	// Replaying the completed continuation must not mint a second code.
+	replay := e.get(back.String(), cookie(freshCookie))
+	if got := location(t, replay); got.Path != "/auth/login" || got.Query().Has("code") {
+		t.Fatalf("replayed JAR select_account Location = %q, want /auth/login", got)
+	}
+}
+
+// By-value JAR prompt=consent is single-use: repeating the approval POST at a
+// later second cannot mint a second completion binding or code, and smuggling
+// client-jar's consent demand onto a client-public consent form is refused.
+func TestRequestObjectPromptConsentSingleUseAndCrossClientBound(t *testing.T) {
+	e := newJARHTTPEnv(t, false)
+	e.approve(t, "read", "")
+	approveClient(t, e.store, "user-1", "client-public")
+	c := e.login(t)
+
+	obj := e.signed(t, func(m map[string]any) { m["prompt"] = "consent" })
+	q := url.Values{"client_id": {jarHTTPClient}, "request": {obj}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	loc := location(t, rec)
+	if loc.Path != "/auth/consent" {
+		t.Fatalf("Location = %q, want /auth/consent", loc)
+	}
+	rqVals, err := url.ParseQuery(loc.Query().Get("return_query"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	demandJAR := rqVals.Get("_consent")
+	if demandJAR == "" {
+		t.Fatalf("missing _consent demand in %q", loc)
+	}
+
+	// Smuggling client-jar's _consent demand onto a consent form displaying
+	// client-public must strip the foreign demand and never mint a binding.
+	smuggled := authQuery("client-public", callback, map[string]string{"prompt": "consent"}) + "&_consent=" + url.QueryEscape(demandJAR)
+	pubPage := e.get("/auth/consent?return_query="+url.QueryEscape(smuggled), cookie(c))
+	if pubPage.Code != http.StatusOK {
+		t.Fatalf("public consent page = %d", pubPage.Code)
+	}
+	pubFields := consentFields(t, pubPage.Body.String())
+	if strings.Contains(pubFields.Get("return_query"), "_consent=") {
+		t.Fatalf("public form kept foreign _consent demand: %q", pubFields.Get("return_query"))
+	}
+	// Even a direct POST with a matching CSRF for a tampered return_query
+	// carrying client-jar's demand against client-public must be rejected 403.
+	tamperedRQ := url.Values{
+		"client_id": {"client-public"}, "redirect_uri": {callback}, "response_type": {"code"},
+		"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "state": {"s1"},
+		"prompt": {"consent"}, "_consent": {demandJAR},
+	}.Encode()
+	badPost := e.postForm("/auth/consent", url.Values{
+		"return_query": {tamperedRQ},
+		"csrf":         {e.sess.CSRFToken("alice", "consent|"+tamperedRQ)},
+		"decision":     {"approve"},
+	}.Encode(), cookie(c))
+	if badPost.Code != http.StatusForbidden {
+		t.Fatalf("cross-client demand POST = %d %s, want 403", badPost.Code, badPost.Body.String())
+	}
+
+	// Now complete legitimate client-jar consent once, then verify repeating the
+	// approval POST cannot produce a second code.
+	page := e.get(loc.String(), cookie(c))
+	if page.Code != http.StatusOK {
+		t.Fatalf("consent page = %d", page.Code)
+	}
+	f := consentFields(t, page.Body.String())
+	f.Set("decision", "approve")
+	ap1 := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if ap1.Code != http.StatusFound {
+		t.Fatalf("approve 1 = %d", ap1.Code)
+	}
+	done1 := e.get(ap1.Header().Get("Location"), cookie(c))
+	if got := location(t, done1); got.Host != "client.example" || got.Query().Get("code") == "" {
+		t.Fatalf("first completion Location = %q, want code", got)
+	}
+	e.clock.t = e.clock.t.Add(2 * time.Second)
+	ap2 := e.postForm("/auth/consent", f.Encode(), cookie(c))
+	if ap2.Code != http.StatusFound {
+		t.Fatalf("approve 2 = %d", ap2.Code)
+	}
+	done2 := e.get(ap2.Header().Get("Location"), cookie(c))
+	if got := location(t, done2); got.Path != "/auth/consent" || got.Query().Has("code") {
+		t.Fatalf("repeated JAR approve POST Location = %q, want /auth/consent (no second code)", got)
+	}
+}
+
+// PAR and pushed JAR with repeated outer query parameters (state, response_type,
+// scope) must keep one stable effective-request fingerprint across login and
+// consent so neither interaction is demanded twice.
+func TestPushedPromptWithOuterParamsStableAcrossLoginAndConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pushedJAR bool
+		prompt    string
+		needLogin bool
+	}{
+		{"PAR consent", false, "consent", false},
+		{"PAR login consent", false, "login consent", true},
+		{"PAR select_account consent", false, "select_account consent", true},
+		{"pushed JAR consent", true, "consent", false},
+		{"pushed JAR login consent", true, "login consent", true},
+		{"pushed JAR select_account consent", true, "select_account consent", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newJARHTTPEnv(t, false)
+			e.approve(t, "read", "")
+			c := e.login(t)
+			var ru string
+			var wantState string
+			if tc.pushedJAR {
+				obj := e.signed(t, func(m map[string]any) { m["prompt"] = tc.prompt })
+				ru = e.push(t, url.Values{"request": {obj}}.Encode())
+				wantState = "jar-state"
+			} else {
+				ru = e.push(t, parForm(map[string]string{"prompt": tc.prompt}))
+				wantState = "s-par"
+			}
+			// Include matching outer query params (state, response_type, scope)
+			// that are omitted from the internal continuation URL.
+			q := url.Values{
+				"client_id":     {jarHTTPClient},
+				"request_uri":   {ru},
+				"state":         {wantState},
+				"response_type": {"code"},
+				"scope":         {"read"},
+			}.Encode()
+
+			curCookie := c
+			rec := e.get("/oauth/authorize?"+q, cookie(curCookie))
+			loc := location(t, rec)
+			if tc.needLogin {
+				if rec.Code != http.StatusFound || loc.Path != "/auth/login" {
+					t.Fatalf("step 1 Location = %q, want /auth/login", loc)
+				}
+				login := e.postForm("/auth/login", url.Values{
+					"username": {"alice"}, "password": {"test-only-password"},
+					"return_query": {loc.Query().Get("return_query")},
+				}.Encode())
+				if login.Code != http.StatusFound {
+					t.Fatalf("login = %d %s", login.Code, login.Body.String())
+				}
+				curCookie = cookieFromResponse(t, login)
+				rec = e.get(location(t, login).String(), cookie(curCookie))
+				loc = location(t, rec)
+			}
+			if rec.Code != http.StatusFound || loc.Path != "/auth/consent" {
+				t.Fatalf("consent step Location = %q, want /auth/consent (no second login)", loc)
+			}
+			page := e.get(loc.String(), cookie(curCookie))
+			if page.Code != http.StatusOK {
+				t.Fatalf("consent page = %d %s", page.Code, page.Body.String())
+			}
+			f := consentFields(t, page.Body.String())
+			f.Set("decision", "approve")
+			ap := e.postForm("/auth/consent", f.Encode(), cookie(curCookie))
+			if ap.Code != http.StatusFound {
+				t.Fatalf("approve = %d %s", ap.Code, ap.Body.String())
+			}
+			done := e.get(ap.Header().Get("Location"), cookie(curCookie))
+			got := location(t, done)
+			if got.Host != "client.example" || got.Query().Get("code") == "" || got.Query().Get("state") != wantState {
+				t.Fatalf("final Location = %q, want code with state=%q in a single pass", got, wantState)
+			}
+		})
+	}
+}

@@ -515,8 +515,47 @@ func TestConsentBindingExpires(t *testing.T) {
 	if !m.VerifyConsentBinding(binding, info.RecordID, "req-a") {
 		t.Fatal("binding must verify while fresh")
 	}
-	clk.t = clk.t.Add(16 * time.Minute)
+	// Exact 15-minute expiry boundary is refused (aligning with store <= pruning).
+	clk.t = clk.t.Add(session.ReauthTTL())
 	if m.VerifyConsentBinding(binding, info.RecordID, "req-a") {
-		t.Fatal("stale binding verified, want refused")
+		t.Fatal("boundary-expired binding verified, want refused")
+	}
+}
+
+// Binding hashes are keyed by the stable demand nonce, not the timestamped
+// completion token, so two bindings minted at different times for the same
+// demand always collide on the exact same single-use key.
+func TestBindingHashesKeyedByStableDemandNonce(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	rNonce, _, ok := m.ParseReauthProof(m.ReauthProof("req-a"))
+	if !ok {
+		t.Fatal("reauth proof failed")
+	}
+	rb1 := m.ReauthBinding(rNonce, info, "req-a")
+	cNonce, _, ok := m.ParseConsentProof(m.ConsentProof("req-a"))
+	if !ok {
+		t.Fatal("consent proof failed")
+	}
+	cb1 := m.ConsentBinding(cNonce, info.RecordID, "req-a")
+
+	clk.t = clk.t.Add(5 * time.Second)
+	rb2 := m.ReauthBinding(rNonce, info, "req-a")
+	cb2 := m.ConsentBinding(cNonce, info.RecordID, "req-a")
+	if rb1 == rb2 || cb1 == cb2 {
+		t.Fatal("expected distinct timestamped tokens")
+	}
+	if m.ReauthBindingHash(rb1) != m.ReauthBindingHash(rb2) {
+		t.Fatal("ReauthBindingHash differed across timestamps for the same demand nonce")
+	}
+	if m.ConsentBindingHash(cb1) != m.ConsentBindingHash(cb2) {
+		t.Fatal("ConsentBindingHash differed across timestamps for the same demand nonce")
+	}
+	if m.ReauthBindingHash(rb1) == m.ReauthDemandHash(rNonce) || m.ConsentBindingHash(cb1) == m.ConsentDemandHash(cNonce) {
+		t.Fatal("demand and binding hashes must be domain-separated")
 	}
 }

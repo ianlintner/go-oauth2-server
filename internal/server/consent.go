@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"net/http"
@@ -157,6 +159,15 @@ func (h *oauthHandlers) consentForm(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	// Ensure any carried _consent demand matches the exact request being
+	// displayed; strip foreign or invalid demands so a form for one client can
+	// never carry another request's consent demand.
+	if rp, parseErr := oauth.ParseParams(rq); parseErr == nil && rp.Has(consentParam) {
+		expectedReqID := authRequestID(rp, req)
+		if _, proofReqID, ok := h.sessions.ParseConsentProof(rp.Get(consentParam)); !ok || !hmac.Equal([]byte(proofReqID), []byte(expectedReqID)) {
+			rq = stripParam(rq, consentParam)
+		}
+	}
 	client := req.Client
 	if err := h.svc.CheckUserScope(user, req.Scope); err != nil {
 		h.fail(w, r, err)
@@ -229,20 +240,43 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	switch p.Get("decision") {
 	case "approve":
+		rp, err := oauth.ParseParams(rq)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		// When return_query carries a ConsentProof demand, verify that the
+		// demand's requestID matches the exact request being approved right now
+		// (preventing a form displaying client A from minting a completion
+		// binding for client B) and atomically consume the demand nonce so
+		// repeating this approval POST cannot mint a second binding.
+		var consentBinding string
+		if rp.Has(consentParam) {
+			expectedReqID := authRequestID(rp, req)
+			nonce, proofReqID, ok := h.sessions.ParseConsentProof(rp.Get(consentParam))
+			if !ok {
+				rq = stripParam(rq, consentParam)
+			} else if !hmac.Equal([]byte(proofReqID), []byte(expectedReqID)) {
+				http.Error(w, "consent demand does not match authorization request", http.StatusForbidden)
+				return
+			} else {
+				switch err := h.svc.ConsumeConsentDemand(r.Context(), h.sessions.ConsentDemandHash(nonce)); {
+				case err == nil:
+					consentBinding = h.sessions.ConsentBinding(nonce, info.RecordID, expectedReqID)
+				case errors.Is(err, oauth.ErrAlreadyConsumed):
+					rq = stripParam(rq, consentParam)
+				default:
+					h.fail(w, r, oauth.ServerError(err))
+					return
+				}
+			}
+		}
 		if err := h.svc.RecordApproval(r.Context(), user.ID, client.ID, authcode.ApprovalScope(req)); err != nil {
 			h.fail(w, r, err)
 			return
 		}
-		// The post-approval continuation must prove to the authorize endpoint
-		// that THIS session just consented to THIS request exactly once. The
-		// carried return_query may hold a ConsentProof demand (minted by
-		// requireApproval for prompt=consent); replace it with a
-		// ConsentBinding bound to the exact request fingerprint and this exact
-		// session. The authorize endpoint verifies the binding and consumes it
-		// single-use before dropping prompt=consent, so a client cannot forge
-		// completion nor replay one consent across requests.
-		if nonce, requestID, ok := h.sessions.ParseConsentProof(fromParams(rq, consentParam)); ok {
-			rq = replaceConsent(rq, h.sessions.ConsentBinding(nonce, info.RecordID, requestID))
+		if consentBinding != "" {
+			rq = replaceConsent(rq, consentBinding)
 		}
 		w.Header().Set("Location", "/oauth/authorize?"+rq)
 		w.WriteHeader(http.StatusFound)
