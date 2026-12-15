@@ -128,6 +128,26 @@ func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 	)
 }
 
+func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
+	doc := readRepoFile(t, "docs/oidc-session.md")
+	requireContains(t, "docs/oidc-session.md", doc,
+		"Pinned contract: `22561c2`",
+		"`auth_time`",
+		"`max_age`",
+		"`prompt`",
+		"`acr` / `acr_values`",
+		"`oidc-basic.prompt.max-age-and-auth-time`",
+		"Preservation, not a one-shot strip",
+		"PAR",
+		"G-11",
+		"access_denied",
+		"19 scenarios selected",
+	)
+	requireNotContains(t, "docs/oidc-session.md", doc,
+		"stripped one-shot from the post-login return query",
+	)
+}
+
 func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,

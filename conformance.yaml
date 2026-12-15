@@ -32,6 +32,24 @@ contract: 22561c277a833b97d0e459e6e7c6ab13ce8ce0c0
 # stable DPoP scenarios of the contract are exercised and pass; the other 28
 # are draft, so this claim does NOT cover nonces, mTLS, ath/key-binding
 # resource scenarios or rate limiting.
+# oidc-basic: see docs/oidc-session.md. The profile has 17 scenarios filed
+# under scenarios/oidc-basic/ (11 stable, 6 draft); the runner additionally
+# selects two stable scenarios that opt in via profiles: [oidc-basic]
+# (hardening.token-kind.refresh-and-id-token-not-bearer and
+# token-lifecycle.metadata.required-members), for 19 selected (13 stable, 6
+# draft). All 13 stable scenarios pass. The draft
+# oidc-basic.prompt.max-age-and-auth-time passes too, but it is still a draft
+# at the pin (promotion is C-V1-PROMOTE-A), so its Go pass here is evidence,
+# not a claim. The 5 oidc-basic.logout.* drafts are defer-only evidence owned
+# by G-LOGOUT, not this claim: post-logout-redirect-state-echo and
+# post-logout-redirect-unregistered-rejected pass when
+# OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 is set, while
+# backchannel-logout-token-claims, frontchannel-logout-iframes and
+# id-token-hint-aud still defer. The backchannel and iframe drafts share one
+# cause: the pinned runner passes sessions to step helpers but raw GET
+# requests (runner/src/runner.ts) carry no session cookie, so the logout
+# notification has no recipients. id-token-hint-aud defers separately on the
+# contract's unbound foreignAudIdToken variable.
 # operations (v0.6): the full 27-scenario operations tree at the pin runs in
 # its own CI step with conformance/sut-config.operations.yaml. All 15 stable
 # scenarios pass (4 health/ready, 1 events-health, 4 metrics, 6 social-login).
