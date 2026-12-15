@@ -137,9 +137,14 @@ func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
 		"`prompt`",
 		"`acr` / `acr_values`",
 		"`oidc-basic.prompt.max-age-and-auth-time`",
-		"stripped one-shot",
+		"Preservation, not a one-shot strip",
 		"PAR",
 		"G-11",
+		"access_denied",
+		"19 scenarios selected",
+	)
+	requireNotContains(t, "docs/oidc-session.md", doc,
+		"stripped one-shot from the post-login return query",
 	)
 }
 

@@ -18,10 +18,13 @@ code issuance and emitted as the `auth_time` claim of the id_token minted from
 that code.
 
 - The login time is written when the session is issued (`POST /auth/login`),
-  across all storage adapters (memory, SQLite and PostgreSQL, each with its
-  own `auth_time` migration).
-- It is **always** emitted for browser logins, not only when `max_age` was
-  requested, so the one-shot `max_age` strip (below) can never lose the claim.
+  across every storage adapter. SQLite runs its own embedded migrations and the
+  PostgreSQL adapter runs the same logical schema, while the in-memory adapter
+  is backed by the SQLite store (`:memory:`); there is no separate memory-only
+  migration path.
+- The `auth_time` claim is omitted from an id_token when the session's auth
+  time is unknown (zero), and an id_token accompanies a token response only
+  when the granted scope includes `openid`.
 - `claims_supported` in `/.well-known/openid-configuration` advertises
   `auth_time`.
 - A session whose auth time is unknown (zero) or in the future is treated as
@@ -33,7 +36,7 @@ that code.
 ## `max_age` (OIDC Core §3.1.2.1)
 
 `max_age` is parsed, validated, enforced at the authorization endpoint, and
-stripped one-shot from the post-login return query.
+carried (never silently dropped) across the post-login return query.
 
 - **Validation** (`parseMaxAge` in `internal/authcode`): only a non-negative
   ASCII decimal integer within an overflow-safe bound is accepted; a negative,
@@ -46,12 +49,12 @@ stripped one-shot from the post-login return query.
   positive `max_age` is always re-checked against the clock right at issuance,
   so a consent detour that outlives the bound re-authenticates instead of
   minting a code for a stale session.
-- **One-shot strip**: the post-login continuation re-checks `max_age` instead
-  of trusting the login detour, and the actual freshness proof is a
-  server-signed, single-use re-authentication binding (see the `prompt=login`
-  note) rather than a stripped query value. `max_age` is carried (not
-  silently dropped) across the login round trip so a replayed query cannot
-  mint a token for a stale session.
+- **Preservation, not a one-shot strip**: `max_age` is carried intact across
+  the login round trip (it is in `authorizeParamNames`), because the freshness
+  requirement must survive the login detour so a replayed query cannot mint a
+  token for a stale session. The actual freshness proof is a server-signed,
+  single-use re-authentication binding swapped in by the login (`prompt=login`
+  note below) — it is the proof that changes, not the `max_age` value.
 - **PAR**: a pushed request (`request_uri`) is previewed before the login
   decision so the `max_age` bound is known up front; a session created after
   the push but unrelated to this flow is still subject to the elapsed bound.
@@ -71,10 +74,34 @@ as `invalid_request`.
 | `select_account`      | treated like `login`: this server has one authenticated account per session, so selecting among accounts is equivalent to forcing re-authentication. |
 | `consent`             | force the approval page exactly once (even when an approval is already stored); completion is proven with a server-signed, single-use consent binding. |
 
-Re-authentication and consent completion are both proven by server-signed,
-single-use bindings bound to the exact effective request and session, so a
-client cannot fabricate completion and a replayed continuation cannot mint a
-second code.
+The interactive login and consent pages are mounted only in conformance mode
+(`internal/server/server.go`: they live under the `Conformance` branch), so
+interactivity is never unconditional. Where a flow needs interaction but the
+surface does not exist, the server fails closed with `access_denied`:
+
+- On the front channel, a missing session with any prompt other than `none`
+  redirects to login; if login is disabled, the redirect carries
+  `error=access_denied` (`internal/server/oauth.go`).
+- On a pushed request, the same "login unavailable" condition is surfaced as a
+  direct `access_denied` response (no redirect, because the pushed redirect URI
+  is not yet trusted) (`authorizePushed` in `internal/server/oauth.go`).
+- A required approval when the approval page is not mounted likewise fails
+  closed with `access_denied` (`internal/server/consent.go`), delivered to the
+  validated redirect URI with `state` when one exists, or directly otherwise.
+- An explicit denial on the approval page always returns
+  `error=access_denied` to the validated redirect URI with `state` and `iss`,
+  whatever the transport — request object or pushed request — because that URI
+  has already been validated at that point (`consentSubmit` in
+  `internal/server/consent.go`, OIDC Core §3.1.2.6).
+
+The re-authentication and consent-completion bindings are single-use and bound
+to the exact effective request and session, so a client cannot fabricate
+completion. But the guarantee is scoped, not blanket: a positive `max_age` is
+re-checked against the clock at issuance (`maxAgeReauthRequired`), and a
+binding is consumed only when re-authentication is mandatory (`max_age=0`,
+`prompt=login`, or `prompt=select_account`) or consent is being forced
+(`spendReauth` / `spendConsent` in `internal/server/oauth.go`). A plain
+verified session with no such demand mints its code without any binding.
 
 `interaction_required` is defined for "the End-User is required to interact
 but `prompt` was set to `none`". This server has exactly two interactive
@@ -84,25 +111,33 @@ reachable here.
 
 ## `acr` / `acr_values`
 
-Not supported yet. The contract defines `acr` and `acr_values` only under the
-`resource` profile's RFC 9470 step-up scenarios and their requirements; no
-`oidc-basic` scenario or requirement uses them. They are owned by epic G-11
-(step-up challenge), not this epic.
+Not supported yet. The contract defines `acr` and `acr_values` only in the
+`requirements/rfc9470-step-up.yaml` requirements document — prose requirements,
+not executable step-up scenarios — and no `oidc-basic` scenario or requirement
+uses them. They are owned by epic G-11 (step-up challenge), not this epic.
 
 ## Measured `oidc-basic` results at pin `22561c2`
 
-The `oidc-basic` profile has 11 stable scenarios and 6 draft scenarios. The
-three acceptance commands below all exit 0 at the pinned contract:
+The `oidc-basic` profile has 17 scenarios filed under `scenarios/oidc-basic/`
+(11 stable, 6 draft), and the runner additionally selects two more stable
+scenarios because they opt in via `profiles: [oidc-basic]`
+(`hardening.token-kind.refresh-and-id-token-not-bearer` and
+`token-lifecycle.metadata.required-members`), for 19 scenarios selected in
+total (13 stable, 6 draft). The three acceptance commands below all exit 0 at
+the pinned contract:
 
 - `CONFORMANCE_PROFILE=oidc-basic scripts/conformance-run.sh .contract`
 - `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 scripts/conformance-run.sh .contract`
 - `OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1 CONFORMANCE_PROFILE=oidc-basic scripts/conformance-run.sh .contract`
 
-All 11 stable scenarios pass, and the draft `oidc-basic.prompt.max-age-and-auth-time`
-passes. Of the 5 `oidc-basic.logout.*` drafts, `post-logout-redirect-state-echo`
-and `post-logout-redirect-unregistered-rejected` pass when the logout fixtures
-are enabled (`OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1`); the remaining three
+Measured outcomes (recorded in the closing PR body): all 13 stable scenarios
+pass. The draft `oidc-basic.prompt.max-age-and-auth-time` passes. Of the 5
+`oidc-basic.logout.*` drafts, `post-logout-redirect-state-echo` and
+`post-logout-redirect-unregistered-rejected` pass when the logout fixtures are
+enabled (`OAUTH2_CONFORMANCE_LOGOUT_FIXTURES=1`); the remaining three
 (`backchannel-logout-token-claims`, `frontchannel-logout-iframes`,
 `id-token-hint-aud`) still defer. Those are logged under the G-LOGOUT epic's
 evidence, not this claim — the logout scenarios are all draft and are not part
-of the `oidc-basic` claim.
+of the `oidc-basic` claim. `max-age-and-auth-time` is still a draft at the
+pinned contract (its promotion is C-V1-PROMOTE-A), so its Go pass here is
+evidence, not a claim.

@@ -44,7 +44,7 @@ The runner distinguishes stable passing scenarios from deferred draft scenarios.
 
 ### OIDC session semantics
 
-The `oidc-basic` profile is claimed with 11 stable scenarios (all pass) plus the draft `oidc-basic.prompt.max-age-and-auth-time` (passes). [`docs/oidc-session.md`](docs/oidc-session.md) records the `auth_time`, `max_age` (one-shot strip and PAR rule), `prompt`, and error-code semantics, and notes that `acr`/`acr_values` are not supported yet (owned by epic G-11). The five `oidc-basic.logout.*` drafts remain defer-only evidence owned by the G-LOGOUT epic and are not part of this claim.
+The `oidc-basic` profile is exercised with 17 scenarios filed under `scenarios/oidc-basic/` (11 stable, 6 draft); the runner additionally selects two stable scenarios that opt in via `profiles: [oidc-basic]`, for 19 selected in total (13 stable, 6 draft). All 13 stable scenarios pass. The draft `oidc-basic.prompt.max-age-and-auth-time` also passes, but it remains a draft at the pin (promotion is owned by C-V1-PROMOTE-A), so its Go pass is evidence only, not part of the claim. [`docs/oidc-session.md`](docs/oidc-session.md) records the `auth_time`, `max_age` (preservation across the login round trip, not a one-shot query strip), `prompt`, and error-code semantics, and notes that `acr`/`acr_values` are not supported yet (owned by epic G-11). The five `oidc-basic.logout.*` drafts remain defer-only evidence owned by the G-LOGOUT epic and are not part of this claim.
 
 ### RFC 8705 mTLS opt-in
 
