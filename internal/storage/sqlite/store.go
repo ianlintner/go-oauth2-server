@@ -143,6 +143,7 @@ type repos struct {
 	session *sessionRepo
 	trusted *jwtstate.TrustedIssuerRepo
 	replays *jwtstate.JWTReplayRepo
+	reauths *jwtstate.ReauthRepo
 }
 
 func newRepos(db execer) repos {
@@ -158,6 +159,7 @@ func newRepos(db execer) repos {
 		session: &sessionRepo{db},
 		trusted: jwtstate.NewTrustedIssuerRepo(db, createErr),
 		replays: jwtstate.NewJWTReplayRepo(db),
+		reauths: jwtstate.NewReauthRepo(db),
 	}
 }
 
@@ -173,6 +175,9 @@ func (r repos) Sessions() oauth.SessionRepository { return r.session }
 // TrustedIssuers and JWTReplays back RFC 7523 assertions.
 func (r repos) TrustedIssuers() oauth.TrustedIssuerRepository { return r.trusted }
 func (r repos) JWTReplays() oauth.JWTReplayRepository         { return r.replays }
+
+// Reauths stores the single-use re-authentication bindings.
+func (r repos) Reauths() oauth.ReauthRepository { return r.reauths }
 
 // Clients returns the client repository.
 func (r repos) Clients() oauth.ClientRepository { return r.clients }

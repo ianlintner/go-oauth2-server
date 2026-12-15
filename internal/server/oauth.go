@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,6 +41,7 @@ type oauthHandlers struct {
 	logoutEnabled       bool
 	clients             oauth.ClientRepository
 	logoutNotifier      LogoutNotifier
+	clock               oauth.Clock
 	log                 *slog.Logger
 	metrics             *observability.Metrics // nil: failed-auth counter off
 }
@@ -48,7 +51,10 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, log: lg, metrics: d.Metrics}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, clock: d.Clock, log: lg, metrics: d.Metrics}
+	if h.clock == nil {
+		h.clock = oauth.SystemClock{}
+	}
 	newBroadcaster := func() *LogoutBroadcaster {
 		return &LogoutBroadcaster{Clients: h.clients, Tokens: h.tokens, Issuer: h.issuer, Logger: d.Logger, HTTPClient: d.LogoutHTTPClient}
 	}
@@ -132,7 +138,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, loggedIn, err := h.currentUser(r)
+	info, user, loggedIn, err := h.currentSession(r)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -143,6 +149,16 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	// honored.
 	prompts := strings.Fields(eff.Get("prompt"))
 	if loggedIn && !fromObject && slices.Contains(prompts, "login") && h.loginEnabled {
+		loggedIn = false
+	}
+	// max_age (OIDC Core §3.1.2.1). A session whose auth time is unknown
+	// (zero), in the future, or older than max_age must re-authenticate. A
+	// verified re-authentication binding (reauthParam) proves that this exact
+	// session was created by the login this flow demanded; it is honoured only
+	// for max_age=0 (which is otherwise equivalent to prompt=login and would
+	// loop at second granularity) — a positive max_age is always re-checked
+	// against the clock right here, so delayed consent cannot mint a stale code.
+	if loggedIn && req.HasMaxAge && h.maxAgeReauthRequired(info, req.MaxAge, p) {
 		loggedIn = false
 	}
 	if !loggedIn {
@@ -157,8 +173,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 				oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
-		w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(canonicalQuery(p)))
-		w.WriteHeader(http.StatusFound)
+		h.redirectToLogin(w, p, req.HasMaxAge)
 		return
 	}
 
@@ -168,11 +183,17 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	// No code exists until the resource owner has approved this client for
 	// this scope (a stored approval, or the approval page).
-	if h.requireApproval(w, r, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State) {
+	prompts = strings.Fields(eff.Get("prompt"))
+	if h.requireApproval(w, r, user, req.Client.ID, authcode.ApprovalScope(req), canonicalQuery(p), redirectURI, req.State, prompts) {
 		return
 	}
 
-	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
+	req.SessionID = info.RecordID
+	req.AuthTime = info.AuthTime
+	if h.spendReauth(w, r, p, req, redirectURI) {
+		return
+	}
+	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, redirectURI, req.State, err)
 		return
@@ -215,32 +236,65 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	user, loggedIn, err := h.currentUser(r)
-	if err != nil {
-		h.fail(w, r, err)
-		return
-	}
-	if !loggedIn {
-		if !h.loginEnabled {
-			h.fail(w, r, oauth.AccessDenied("no resource owner login is available"))
-			return
-		}
-		w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode()))
-		w.WriteHeader(http.StatusFound)
-		return
-	}
-	// Approval is decided before the request is spent, so the approval detour
-	// does not burn it either.
+	// Preview the pushed request without spending it so the max_age bound is
+	// known before the login decision: a stale session must re-authenticate.
 	pre, err := h.svc.PreviewPushed(r.Context(), clientID, requestURI)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
+	info, user, loggedIn, err := h.currentSession(r)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	// max_age (OIDC Core §3.1.2.1): enforce the elapsed bound against the
+	// session's auth time exactly as the front channel does, and bind a fresh
+	// login to this flow with the same signed re-authentication binding. Push
+	// time alone never satisfies max_age (a session created after the push but
+	// unrelated to this flow is still subject to the elapsed bound).
+	if loggedIn && pre.HasMaxAge && h.maxAgeReauthRequired(info, pre.MaxAge, p) {
+		loggedIn = false
+	}
+	if !loggedIn {
+		// prompt=none must never lead to an interactive login: report
+		// login_required to the pushed request's (now-trusted) redirect URI
+		// with state and iss (OIDC Core §3.1.2.6). The pushed prompt is
+		// preserved end-to-end so it is honoured here.
+		if slices.Contains(strings.Fields(pre.Prompt), "none") {
+			h.redirectError(w, r, pre.RedirectURI, pre.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
+			return
+		}
+		if !h.loginEnabled {
+			h.fail(w, r, oauth.AccessDenied("no resource owner login is available"))
+			return
+		}
+		h.redirectToLogin(w, p, pre.HasMaxAge)
+		return
+	}
+	// Approval is decided before the request is spent, so the approval detour
+	// does not burn it either.
 	if err := h.svc.CheckUserScope(user, pre.Scope); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode(), "", "") {
+	// The consent round trip must preserve the re-authentication binding and
+	// max_age so the post-approval authorize still recognises the fresh login
+	// (a dropped binding would force a second login for max_age=0).
+	consentQuery := url.Values{"client_id": {clientID}, "request_uri": {requestURI}}
+	if p.Has(reauthParam) {
+		consentQuery.Set(reauthParam, p.Get(reauthParam))
+	}
+	// prompt=none forbids interactive consent: a missing approval must be
+	// delivered to the relying party at the pushed redirect URI (already
+	// re-validated by PreviewPushed) with state and iss, exactly like
+	// login_required. For every other case the pushed redirect URI is not
+	// shown to the user, so approval failures are reported locally instead.
+	redirectURI, state := "", ""
+	if slices.Contains(strings.Fields(pre.Prompt), "none") {
+		redirectURI, state = pre.RedirectURI, pre.State
+	}
+	if h.requireApproval(w, r, user, pre.Client.ID, authcode.ApprovalScope(pre), consentQuery.Encode(), redirectURI, state, strings.Fields(pre.Prompt)) {
 		return
 	}
 	req, err := h.svc.RedeemPushed(r.Context(), clientID, requestURI)
@@ -248,7 +302,12 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, r, err)
 		return
 	}
-	code, err := h.svc.IssueCode(r.Context(), withSessionID(req, r, h), user.ID)
+	req.SessionID = info.RecordID
+	req.AuthTime = info.AuthTime
+	if h.spendReauth(w, r, p, req, req.RedirectURI) {
+		return
+	}
+	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.State, err)
 		return
@@ -256,37 +315,188 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	h.redirect(w, req.RedirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
 }
 
-// withSessionID binds an authorization request to the browser login that
-// authorized it. Only the server-side record id and the login's auth time are
-// carried on the code: the cookie secret and public sid are never placed in a
-// redirect or token request.
-func withSessionID(req authcode.AuthRequest, r *http.Request, h *oauthHandlers) authcode.AuthRequest {
-	if info, ok := h.sessions.Lookup(r); ok {
-		req.SessionID = info.RecordID
-		req.AuthTime = info.AuthTime
-	}
-	return req
-}
-
-// currentUser resolves the session cookie to a user. A missing, forged,
-// expired, revoked, stale (user deleted) or credential-superseded (password
-// changed since login) session is simply "not logged in".
-func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err error) {
-	info, ok := h.sessions.Lookup(r)
+// currentSession resolves the request to its live session info and user. A
+// missing, forged, expired, revoked, stale (user deleted) or
+// credential-superseded (password changed since login) session is simply "not
+// logged in". The returned Info is the single authoritative lookup: callers
+// carry its RecordID/AuthTime onto the code and never re-lookup, so a
+// transient store failure after here cannot silently degrade to a sessionless
+// (auth_time-less) code.
+func (h *oauthHandlers) currentSession(r *http.Request) (info session.Info, u oauth.User, ok bool, err error) {
+	info, ok = h.sessions.Lookup(r)
 	if !ok {
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	}
 	u, err = h.svc.UserByUsername(r.Context(), info.Username)
 	switch {
 	case errors.Is(err, authcode.ErrInvalidCredentials):
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	case err != nil:
-		return oauth.User{}, false, err
+		return session.Info{}, oauth.User{}, false, err
 	}
 	if !h.sessions.CredentialCurrent(info, u.PasswordHash) {
-		return oauth.User{}, false, nil
+		return session.Info{}, oauth.User{}, false, nil
 	}
-	return u, true, nil
+	return info, u, true, nil
+}
+
+// currentUser resolves the session cookie to a user (the session Info is
+// discarded; use currentSession where AuthTime/RecordID are needed).
+func (h *oauthHandlers) currentUser(r *http.Request) (u oauth.User, ok bool, err error) {
+	_, u, ok, err = h.currentSession(r)
+	return u, ok, err
+}
+
+// reauthParam carries a signed re-authentication proof through the login round
+// trip. It is an internal parameter (never part of any OAuth contract) whose
+// only effect is to recognise the login this flow just demanded: the authorize
+// endpoint mints a ReauthProof demand, the login handler replaces it with a
+// ReauthBinding bound to the exact session the successful login created, and
+// the post-login authorize verifies the binding against the current session.
+// An absent, forged or stale value simply falls back to the ordinary max_age
+// elapsed check.
+const reauthParam = "_reauth"
+
+// reauthRequestID returns a stable fingerprint of the authorization request that
+// a re-authentication binding must match: a hash of the canonical query with the
+// internal _reauth proof parameter removed. Two presentations of the same
+// request produce the same ID; a request that differs in any actual parameter
+// (client, redirect_uri, scope, max_age, ...) produces a different one, so a
+// binding minted for one request cannot satisfy another.
+func reauthRequestID(p oauth.Params) string {
+	v := url.Values{}
+	for _, name := range authorizeParamNames {
+		if name == reauthParam || !p.Has(name) {
+			continue
+		}
+		v.Set(name, p.Get(name))
+	}
+	sum := sha256.Sum256([]byte(v.Encode()))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// fromParams returns the value of a single named parameter from an encoded
+// query string, or "" when it is absent. It is used to read the internal
+// reauthParam back out of a carried query without disturbing the rest.
+func fromParams(encoded, name string) string {
+	p, err := oauth.ParseParams(encoded)
+	if err != nil {
+		return ""
+	}
+	return p.Get(name)
+}
+
+// replaceReauth returns encoded with its _reauth parameter set to value, any
+// previous _reauth replaced (never duplicated, so the duplicate-rejecting
+// parser always accepts the result). Every other parameter is preserved
+// verbatim.
+func replaceReauth(encoded, value string) string {
+	p, err := oauth.ParseParams(encoded)
+	if err != nil {
+		// The caller only passes a well-formed canonical query here; on the
+		// impossible malformed input, refuse to build a worse one.
+		return encoded
+	}
+	// oauth.Params has no mutation accessor; rebuild through the same
+	// canonical form the rest of the flow uses.
+	vals := url.Values{}
+	for _, name := range authorizeParamNames {
+		if name == reauthParam {
+			continue
+		}
+		if p.Has(name) {
+			vals.Set(name, p.Get(name))
+		}
+	}
+	vals.Set(reauthParam, value)
+	return vals.Encode()
+}
+
+// maxAgeReauthRequired reports whether a session must re-authenticate for a
+// max_age request (OIDC Core §3.1.2.1). reauthToken is the carried reauthParam
+// value, which may be an unbound demand or a session-bound success. Re-auth is
+// required when:
+//   - the session's auth time is unknown (zero) — the record predates
+//     auth-time tracking;
+//   - the session's auth time is in the future — clock skew, still unproven;
+//   - max_age=0 (equivalent to prompt=login) — unless the carried binding
+//     proves this exact session was created by the login the flow demanded; or
+//   - elapsed seconds exceed max_age.
+//
+// A positive max_age always falls through to the elapsed check: the binding
+// never shortcuts a positive age limit, so a consent detour that outlives the
+// bound re-authenticates instead of minting a stale code.
+func (h *oauthHandlers) maxAgeReauthRequired(info session.Info, maxAge int64, p oauth.Params) bool {
+	if info.AuthTime.IsZero() {
+		return true
+	}
+	now := h.clock.Now()
+	if info.AuthTime.After(now) {
+		return true
+	}
+	if maxAge == 0 {
+		// max_age=0 ≡ prompt=login: without a verified binding to the exact
+		// session AND exact request this flow's login created, re-authenticate
+		// regardless of age.
+		return !h.sessions.VerifyReauthBinding(p.Get(reauthParam), info, reauthRequestID(p))
+	}
+	return now.Unix()-info.AuthTime.Unix() > maxAge
+}
+
+// spendReauth consumes the single-use re-authentication binding for a
+// max_age=0 request at the moment its code would be issued, so a replayed
+// continuation cannot mint a second code from the same fresh login. It reports
+// done=true with a response already written when the binding was already spent
+// (a replay) or the store failed; the caller then must not issue a code.
+// Requests that did not demand a max_age=0 re-authentication (no binding) are
+// left untouched.
+func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oauth.Params, req authcode.AuthRequest, redirectURI string) (done bool) {
+	if !req.HasMaxAge || req.MaxAge != 0 {
+		return false
+	}
+	tok := p.Get(reauthParam)
+	if tok == "" {
+		// A max_age=0 request can only have passed maxAgeReauthRequired with
+		// a verified binding; reaching here without one is a defensive bug
+		// guard: demand the re-authentication again rather than minting a
+		// token for an unproven login.
+		h.redirectToLogin(w, p, true)
+		return true
+	}
+	if err := h.svc.ConsumeReauthBinding(r.Context(), h.sessions.ReauthBindingHash(tok)); err == nil {
+		return false
+	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
+		// This binding already oversaw a code: the continuation was replayed.
+		// max_age=0 ≡ prompt=login, so demand a fresh login instead of a code.
+		h.redirectToLogin(w, p, true)
+		return true
+	} else {
+		// Store failure: fail closed, never issue a code under an unspent
+		// (and therefore replayable) binding.
+		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
+		return true
+	}
+}
+
+// redirectToLogin sends the browser to the login form carrying the request.
+// When the request demanded max_age a fresh re-authentication demand is minted
+// now and replaces any previous _reauth in the carried query (a renewal never
+// appends a second copy, which the duplicate-rejecting parser would refuse).
+// The carried query is also sealed into a short-lived cookie: non-browser
+// clients (the conformance runner) post credentials to the login form without
+// echoing the return_query field, so the login handler recovers it from this
+// cookie to direct the post-login authorization continuation.
+func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, p oauth.Params, hasMaxAge bool) {
+	rq := canonicalQuery(p)
+	if hasMaxAge {
+		// The demand is signed together with the request fingerprint computed
+		// here, so the login handler cannot substitute a different request
+		// for the one that demanded re-authentication.
+		rq = replaceReauth(rq, h.sessions.ReauthProof(reauthRequestID(p)))
+	}
+	h.setPendingReturnCookie(w, rq)
+	w.Header().Set("Location", "/auth/login?return_query="+url.QueryEscape(rq))
+	w.WriteHeader(http.StatusFound)
 }
 
 // redirectError delivers an error to the validated redirect URI. state is
@@ -336,7 +546,8 @@ func canonicalQuery(p oauth.Params) string {
 			continue
 		}
 		val := p.Get(name)
-		if name == "prompt" {
+		switch name {
+		case "prompt":
 			// prompt=login is one-shot: carrying it would force the user to
 			// authenticate again after every login (OIDC Core §3.1.2.1).
 			val = strings.Join(slices.DeleteFunc(strings.Fields(val), func(x string) bool { return x == "login" }), " ")
@@ -350,11 +561,15 @@ func canonicalQuery(p oauth.Params) string {
 }
 
 // authorizeParamNames is the set of authorization request parameters this
-// server understands; anything else is not carried across the login.
+// server understands; anything else is not carried across the login. max_age
+// is deliberately carried (not stripped): the freshness requirement must
+// survive the round trip so a replayed query cannot mint a token for a stale
+// session, and a signed re-authentication binding (reauthParam) marks the
+// exact session whose fresh login satisfies it.
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt",
+	"authorization_details", "prompt", "max_age", reauthParam,
 }
 
 // ---- POST /oauth/token ----

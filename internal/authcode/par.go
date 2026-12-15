@@ -77,6 +77,9 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 		CodeChallenge:        req.CodeChallenge,
 		Nonce:                req.Nonce,
 		AuthorizationDetails: req.AuthorizationDetails,
+		Prompt:               req.Prompt,
+		MaxAge:               req.MaxAge,
+		HasMaxAge:            req.HasMaxAge,
 		ExpiresAt:            s.clock.Now().Add(DefaultPushedRequestTTL),
 	}
 	if err := s.store.PushedRequests().Create(ctx, rec); err != nil {
@@ -110,7 +113,14 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	case err != nil:
 		return AuthRequest{}, oauth.ServerError(err)
 	}
-	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails}, nil
+	// The redirect URI recorded at push time is re-validated against the
+	// client's *current* registration: errors (login_required, consent_required)
+	// are redirected to preview.RedirectURI before RedeemPushed re-checks it,
+	// so a rotated callback must not receive state through a retired URI.
+	if !oauth.MatchRedirectURI(client.RedirectURIs, rec.RedirectURI, s.insecure) {
+		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
+	}
+	return AuthRequest{Client: client, RedirectURI: rec.RedirectURI, State: rec.State, Scope: rec.Scope, AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge}, nil
 }
 
 func (s *Service) loadPushed(ctx context.Context, clientID, requestURI string) (oauth.PushedRequest, error) {
@@ -168,6 +178,6 @@ func (s *Service) RedeemPushed(ctx context.Context, clientID, requestURI string)
 	return AuthRequest{
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
-		AuthorizationDetails: rec.AuthorizationDetails,
+		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
 	}, nil
 }

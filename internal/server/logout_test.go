@@ -97,7 +97,7 @@ func TestSessionEndsWhenThePasswordChanges(t *testing.T) {
 	// A session issued under a different credential than the one now stored
 	// (the user changed their password since) must not be honoured.
 	rec := httptest.NewRecorder()
-	if err := e.sess.Issue(context.Background(), rec, "alice", "an-earlier-password-hash"); err != nil {
+	if _, err := e.sess.Issue(context.Background(), rec, "alice", "an-earlier-password-hash"); err != nil {
 		t.Fatal(err)
 	}
 	old := rec.Result().Cookies()[0]

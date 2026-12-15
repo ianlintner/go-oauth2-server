@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
@@ -48,8 +49,10 @@ type consentView struct {
 // code issuance. It reports done=true when it has already written the
 // response (a redirect to the approval page, or an error). Only an explicit
 // stored approval that covers scope lets the request continue; a missing row
-// is never consent.
-func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, user oauth.User, clientID, scope, returnQuery, redirectURI, state string) (done bool) {
+// is never consent. prompts is the request's space-separated prompt set:
+// prompt=none forbids any interactive consent, so a missing approval is then
+// reported as consent_required (OIDC Core §3.1.2.1) instead of the page.
+func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, user oauth.User, clientID, scope, returnQuery, redirectURI, state string, prompts []string) (done bool) {
 	ok, err := h.svc.Approved(r.Context(), user.ID, clientID, scope)
 	if err != nil {
 		h.fail(w, r, err)
@@ -57,6 +60,17 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 	}
 	if ok {
 		return false
+	}
+	if slices.Contains(prompts, "none") {
+		// prompt=none forbids interactive consent: a missing approval is
+		// consent_required, delivered exactly like login_required.
+		required := oauth.NewError(oauth.Code("consent_required"), "the resource owner has not consented")
+		if redirectURI == "" {
+			h.fail(w, r, required)
+		} else {
+			h.redirectError(w, r, redirectURI, state, required)
+		}
+		return true
 	}
 	if !h.loginEnabled {
 		// The approval page is not mounted, so there is nothing to redirect

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
+	"github.com/ianlintner/go-oauth2-server/internal/session"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
 
@@ -37,6 +39,13 @@ const (
 
 	codeBytes  = 32 // 256 bits of entropy
 	tokenBytes = 32
+
+	// maxMaxAge bounds the accepted max_age value. OIDC Core §3.1.2.1 leaves
+	// the value unbounded, but it is compared against an elapsed-time
+	// difference of at most a session lifetime, so any larger value is
+	// operationally "forever" and a tighter bound keeps the parse
+	// overflow-safe and deterministic.
+	maxMaxAge = int64(1<<31 - 1)
 )
 
 // Grant and method names.
@@ -255,6 +264,17 @@ type AuthRequest struct {
 	// zero value for a non-browser grant. It is persisted on the code and
 	// emitted as the id_token auth_time claim at redemption.
 	AuthTime time.Time
+	// MaxAge is the validated OIDC Core §3.1.2.1 max_age in seconds, 0 when
+	// the request did not carry one. It is re-checked against the login
+	// session at the authorize endpoint.
+	MaxAge int64
+	// HasMaxAge distinguishes an absent max_age from max_age=0 (re-authenticate
+	// now): both leave MaxAge zero but only the latter sets HasMaxAge.
+	HasMaxAge bool
+	// Prompt is the raw, validated space-delimited prompt value, carried so
+	// the authorize endpoint can honour prompt=none (login_required) on a
+	// pushed request without showing an interactive login.
+	Prompt string
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -368,11 +388,46 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	if err != nil {
 		return AuthRequest{}, err
 	}
+	maxAge, maxAgeSet, err := parseMaxAge(p)
+	if err != nil {
+		return AuthRequest{}, err
+	}
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
-		AuthorizationDetails: details,
+		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: p.Get("prompt"),
 	}, nil
+}
+
+// parseMaxAge parses and validates the OIDC Core §3.1.2.1 max_age parameter.
+// It accepts only a non-negative ASCII decimal integer within an overflow-safe
+// bound; anything else (negative, fractional, non-numeric, over the bound) is
+// an invalid_request. An absent or empty value is "no max_age" (RFC 6749 §3.1
+// treats a parameter sent without a value as omitted, and both ParseParams and
+// ParamsFromMap already drop empty values); the second result reports presence
+// so max_age=0 (re-authenticate now) is distinguished from absent.
+func parseMaxAge(p oauth.Params) (int64, bool, error) {
+	raw := p.Get("max_age")
+	if raw == "" {
+		return 0, false, nil
+	}
+	// OIDC Core §3.1.2.1 defines max_age as a non-negative integer. strconv
+	// accepts a leading sign (ParseInt("+3600") and ParseInt("-0") both
+	// succeed); the grammar here is strictly ASCII decimal digits, so reject
+	// any non-digit up front rather than accepting an encoded sign.
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false, oauth.InvalidRequest("max_age must be a non-negative integer")
+		}
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false, oauth.InvalidRequest("max_age must be a non-negative integer")
+	}
+	if v > maxMaxAge {
+		return 0, false, oauth.InvalidRequest("max_age is too large")
+	}
+	return v, true, nil
 }
 
 // IssueCode creates a one-time authorization code for userID and returns it.
@@ -408,6 +463,17 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		return "", oauth.ServerError(err)
 	}
 	return code, nil
+}
+
+// ConsumeReauthBinding atomically spends a max_age re-authentication binding
+// at the moment a code is issued under it, so the continuation that proves a
+// fresh login can mint at most one code however many times it is replayed
+// within the reauth TTL. bindingHash is a hash of the binding token (never the
+// token itself). It returns oauth.ErrAlreadyConsumed when this binding already
+// oversaw a code; the caller then treats the login as not yet re-done.
+func (s *Service) ConsumeReauthBinding(ctx context.Context, bindingHash string) error {
+	now := s.clock.Now()
+	return s.store.Reauths().ConsumeReauth(ctx, bindingHash, now, now.Add(session.ReauthTTL()))
 }
 
 // newGrantID returns a fresh random grant id (128 bits, never client-supplied).

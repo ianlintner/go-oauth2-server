@@ -124,6 +124,196 @@ func (m *Manager) CredentialCurrent(info Info, passwordHash string) bool {
 	return hmac.Equal([]byte(info.Credential), []byte(m.credentialTag(passwordHash)))
 }
 
+// reauthTTL bounds how long a re-authentication demand stays honourable. The
+// demand is minted when the authorization endpoint sends the browser to log in
+// and consumed on the very next authorization request, so this window only has
+// to cover that round trip. It exists so a replayed (or captured) demand
+// cannot fast-track a session from a later, unrelated login: outside the window
+// the ordinary max_age elapsed check is enforced.
+const reauthTTL = 15 * time.Minute
+
+// ReauthProof returns a signed, opaque, single-purpose re-authentication
+// demand for the exact authorization request identified by requestID. The
+// payload signs a fresh random nonce (never a clock value) together with the
+// request fingerprint, so two distinct authorization requests always receive
+// distinct proofs and a proof minted for one request cannot be replayed
+// against another. The authorization endpoint places it in the login return
+// query; the login handler verifies the proof (including its bound
+// fingerprint) and replaces it with a ReauthBinding bound to the exact session
+// the successful login just created and to that same fingerprint. A
+// minted-here-but-never-bound proof verifies only as a demand, never as
+// evidence that any login happened.
+func (m *Manager) ReauthProof(requestID string) string {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		// rand.Read can only fail on a broken CSPRNG; there is no token
+		// without entropy. Callers treat an unparseable token as invalid.
+		return ""
+	}
+	encoded := b64.EncodeToString(nonce)
+	payload := b64.EncodeToString([]byte("v1|" + encoded + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
+	return payload + "." + m.sign("reauth|"+payload)
+}
+
+// ParseReauthProof verifies a ReauthProof token's signature, nonce, bound
+// request fingerprint and expiry and returns its nonce and the requestID it
+// was minted for, or false when it is absent, malformed, forged or older than
+// reauthTTL. The login handler uses the returned nonce to mint the ReauthBinding
+// and the returned requestID (never a fingerprint recomputed from the posted
+// query) to bind that login to the exact request the demand named.
+func (m *Manager) ParseReauthProof(token string) (nonce, requestID string, ok bool) {
+	if token == "" {
+		return "", "", false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return "", "", false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("reauth|"+payload))) {
+		return "", "", false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 4 || parts[0] != "v1" || parts[1] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	minted, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || minted < 0 {
+		return "", "", false
+	}
+	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
+		return "", "", false
+	}
+	if _, err := b64.DecodeString(parts[1]); err != nil || len(parts[1]) != b64.EncodedLen(16) {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+// ReauthBinding seals a successful login onto a specific re-authentication
+// demand and a specific authorization request: it records that the session
+// identified by recordID (authenticated at authTime) satisfied the demand
+// carried by nonce, for the request identified by requestID, and was minted
+// now. The login handler mints it immediately after Issue and swaps it in for
+// the demand in the return query, so the post-login authorization request can
+// recognise the exact login it just demanded and no other.
+func (m *Manager) ReauthBinding(nonce string, info Info, requestID string) string {
+	payload := b64.EncodeToString([]byte("b1|" + nonce + "|" + info.RecordID + "|" + info.AuthTime.UTC().Format(time.RFC3339Nano) + "|" + requestID + "|" + strconv.FormatInt(m.clock.Now().Unix(), 10)))
+	return payload + "." + m.sign("reauthbind|"+payload)
+}
+
+// VerifyReauthBinding reports whether token is a ReauthBinding whose recorded
+// session exactly matches info (same record id and the very auth time that
+// login was issued with), whose demand was minted for exactly requestID, and
+// whose demand is still within reauthTTL. It is the proof that a specific,
+// successful login satisfied a specific demand for a specific request — never
+// merely that some session was created after some instant. The mint time is
+// enforced against the clock so a binding cannot be replayed hours later to
+// fast-track a stale session past a max_age re-authentication demand.
+func (m *Manager) VerifyReauthBinding(token string, info Info, requestID string) bool {
+	if token == "" {
+		return false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("reauthbind|"+payload))) {
+		return false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(string(raw), "|")
+	if len(parts) != 6 || parts[0] != "b1" || parts[1] == "" || parts[2] == "" || parts[3] == "" || parts[4] == "" || parts[5] == "" {
+		return false
+	}
+	if parts[2] != info.RecordID {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, parts[3])
+	if err != nil || !at.Equal(info.AuthTime) {
+		return false
+	}
+	if !hmac.Equal([]byte(parts[4]), []byte(requestID)) {
+		return false
+	}
+	minted, err := strconv.ParseInt(parts[5], 10, 64)
+	if err != nil || minted < 0 {
+		return false
+	}
+	if m.clock.Now().Unix()-minted > int64(reauthTTL/time.Second) {
+		return false
+	}
+	return true
+}
+
+// ReauthBindingHash returns the single-use key a verified ReauthBinding is
+// consumed under: a hash of the binding token, so the reauth repository never
+// stores the token itself. The authorization endpoint consumes it (atomically,
+// via the store) at the moment it issues the code, so however many times the
+// same continuation is replayed within reauthTTL, at most one code is minted.
+func (m *Manager) ReauthBindingHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return b64.EncodeToString(sum[:])
+}
+
+// ReauthTTL is how long a re-authentication demand/binding stays honourable
+// before the ordinary max_age elapsed check is enforced again. It is exported
+// so the code-issuance path can bound the single-use binding to the same
+// window.
+func ReauthTTL() time.Duration { return reauthTTL }
+
+// ReturnToken seals a post-login return query into a short-lived opaque token
+// that the login form can echo back without the runner ever posting the query
+// itself. It is minted when the authorize endpoint sends the browser to log in
+// and consumed by the login submit; the payload is the canonical, already
+// sanitized authorization query, so it is not user input that can steer a
+// redirect off-site (the login handler redirects to the fixed /oauth/authorize
+// path regardless).
+func (m *Manager) ReturnToken(returnQuery string) string {
+	payload := b64.EncodeToString([]byte(strconv.FormatInt(m.clock.Now().Unix(), 10) + "|" + returnQuery))
+	return payload + "." + m.sign("return|"+payload)
+}
+
+// VerifyReturnToken validates a ReturnToken and returns its payload, or false
+// when the token is absent, malformed, forged or older than reauthTTL (the
+// token carries a mint time, so an old sealed return query is refused the same
+// short window as the browser cookie that delivered it).
+func (m *Manager) VerifyReturnToken(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	payload, mac, ok := strings.Cut(token, ".")
+	if !ok || payload == "" || mac == "" {
+		return "", false
+	}
+	if !hmac.Equal([]byte(mac), []byte(m.sign("return|"+payload))) {
+		return "", false
+	}
+	raw, err := b64.DecodeString(payload)
+	if err != nil {
+		return "", false
+	}
+	s := string(raw)
+	minted, body, ok := strings.Cut(s, "|")
+	if !ok {
+		return "", false
+	}
+	sec, err := strconv.ParseInt(minted, 10, 64)
+	if err != nil || sec < 0 {
+		return "", false
+	}
+	if m.clock.Now().Unix()-sec > int64(reauthTTL/time.Second) {
+		return "", false
+	}
+	return body, true
+}
+
 // recordID is the stored form of a session identifier: only a hash is kept,
 // so a database read does not yield usable cookies.
 func recordID(sid string) string {
@@ -133,27 +323,32 @@ func recordID(sid string) string {
 
 // Issue records a new session for username and sets its cookie. passwordHash
 // is the user's current password hash and binds the session to that credential.
-func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, passwordHash string) error {
+// It returns the Info of the session it just created so a caller (the login
+// handler) can bind a re-authentication to this exact login without a second
+// store round trip.
+func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, passwordHash string) (Info, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return err
+		return Info{}, err
 	}
 	sid := b64.EncodeToString(raw)
 	// The public sid is a separate 256-bit random value: it is not carried in
 	// the cookie, and it cannot be derived from the cookie secret.
 	pub := make([]byte, 32)
 	if _, err := rand.Read(pub); err != nil {
-		return err
+		return Info{}, err
 	}
 	publicID := b64.EncodeToString(pub)
-	exp := m.clock.Now().Add(TTL)
-	if err := m.store.Create(ctx, oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp, AuthTime: m.clock.Now()}); err != nil {
-		return err
+	now := m.clock.Now()
+	exp := now.Add(TTL)
+	rec := oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp, AuthTime: now}
+	if err := m.store.Create(ctx, rec); err != nil {
+		return Info{}, err
 	}
 	// username is last because it may itself contain the separator.
 	payload := b64.EncodeToString([]byte(strconv.FormatInt(exp.Unix(), 10) + "|" + sid + "|" + m.credentialTag(passwordHash) + "|" + username))
 	http.SetCookie(w, m.cookie(payload+"."+m.sign(payload), exp, 0))
-	return nil
+	return Info{Username: username, Credential: m.credentialTag(passwordHash), PublicID: publicID, RecordID: rec.ID, AuthTime: now}, nil
 }
 
 // cookie builds the session cookie. Issue and End both use it so that a clear

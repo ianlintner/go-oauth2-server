@@ -93,7 +93,7 @@ func newEnvMode(t *testing.T, conformance bool) *handlerEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance}
+	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance, Clock: clk}
 	h := server.New(deps)
 	return &handlerEnv{h: h, store: st, clock: clk, deps: deps, sess: sess}
 }
@@ -372,7 +372,7 @@ func TestAuthorizeIgnoresSessionOfAnUnknownUser(t *testing.T) {
 	e := newHandlerEnv(t)
 	sess, _ := session.New([]byte("0123456789abcdef0123456789abcdef"), e.clock, true, e.store.Sessions())
 	rec := httptest.NewRecorder()
-	if err := sess.Issue(context.Background(), rec, "ghost", "x"); err != nil {
+	if _, err := sess.Issue(context.Background(), rec, "ghost", "x"); err != nil {
 		t.Fatal(err)
 	}
 	c := rec.Result().Cookies()[0]

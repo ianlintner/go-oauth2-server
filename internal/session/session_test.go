@@ -40,7 +40,7 @@ func newManager(t *testing.T, clk *fixedClock, secure bool) *session.Manager {
 func issue(t *testing.T, m *session.Manager, user string) *http.Cookie {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := m.Issue(context.Background(), rec, user, "pw-hash"); err != nil {
+	if _, err := m.Issue(context.Background(), rec, user, "pw-hash"); err != nil {
 		t.Fatal(err)
 	}
 	cs := rec.Result().Cookies()
@@ -278,5 +278,168 @@ func TestCredentialCurrentTracksThePasswordHash(t *testing.T) {
 	}
 	if m.CredentialCurrent(info, "new-pw-hash") {
 		t.Fatal("session must not match a changed credential")
+	}
+}
+
+func TestReauthProofRoundTripAndTamper(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+
+	nonce, reqID, ok := m.ParseReauthProof(m.ReauthProof("req-a"))
+	if !ok || nonce == "" || reqID != "req-a" {
+		t.Fatalf("proof did not parse to the nonce and request id: %q %q ok=%v", nonce, reqID, ok)
+	}
+	// Two distinct demands carry distinct nonces (never a clock value).
+	if a, _, _ := m.ParseReauthProof(m.ReauthProof("req-a")); a == nonce {
+		t.Fatal("two demands produced the same nonce")
+	}
+	// A forged or truncated token never verifies.
+	for _, tok := range []string{"", "garbage", "a.b", m.ReauthProof("req-a") + "x"} {
+		if n, _, ok := m.ParseReauthProof(tok); ok {
+			t.Fatalf("token %q parsed to %q, want refused", tok, n)
+		}
+	}
+	// A proof signed by a different key is refused.
+	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
+	if n, _, ok := m.ParseReauthProof(other.ReauthProof("req-a")); ok {
+		t.Fatalf("foreign-key proof parsed to %q, want refused", n)
+	}
+}
+
+func TestReauthBindingBindsToExactSession(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
+	const req = "req-a"
+	binding := m.ReauthBinding(nonce, info, req)
+	if !m.VerifyReauthBinding(binding, info, req) {
+		t.Fatal("binding must verify for the exact session and request")
+	}
+	// A different session (same user, new login) must not satisfy it.
+	otherInfo, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no second session")
+	}
+	if m.VerifyReauthBinding(binding, otherInfo, req) {
+		t.Fatal("binding verified for a different session's record id")
+	}
+	// A different request id must not satisfy it (the binding is tied to the
+	// exact authorization request that demanded the re-authentication).
+	if m.VerifyReauthBinding(binding, info, "req-b") {
+		t.Fatal("binding verified for a different request id")
+	}
+	// A forged, truncated or foreign-key binding never verifies.
+	for _, tok := range []string{"", "garbage", "a.b", binding + "x"} {
+		if m.VerifyReauthBinding(tok, info, req) {
+			t.Fatalf("token %q verified, want refused", tok)
+		}
+	}
+}
+
+// A re-authentication binding must expire: once its demand is older than
+// reauthTTL it must no longer fast-track the max_age=0 re-authentication,
+// otherwise a captured continuation could be replayed hours later.
+func TestReauthBindingExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
+	binding := m.ReauthBinding(nonce, info, "req-a")
+	if !m.VerifyReauthBinding(binding, info, "req-a") {
+		t.Fatal("binding must verify while fresh")
+	}
+	// Advance past reauthTTL: the same signed binding is now stale.
+	clk.t = clk.t.Add(16 * time.Minute)
+	if m.VerifyReauthBinding(binding, info, "req-a") {
+		t.Fatal("stale binding verified, want refused")
+	}
+}
+
+// A re-authentication binding minted for one request must not satisfy a
+// different request, even with the same session: it is bound to the exact
+// authorization request that demanded the re-authentication.
+func TestReauthBindingRejectsDifferentRequest(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	info, ok := m.Lookup(request(issue(t, m, "alice")))
+	if !ok {
+		t.Fatal("no session")
+	}
+	nonce, _, _ := m.ParseReauthProof(m.ReauthProof("req-a"))
+	a := m.ReauthBinding(nonce, info, "req-a")
+	if !m.VerifyReauthBinding(a, info, "req-a") {
+		t.Fatal("binding must verify for its own request")
+	}
+	if m.VerifyReauthBinding(a, info, "req-b") {
+		t.Fatal("binding for req-a verified against req-b")
+	}
+}
+
+func TestReauthProofExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	proof := m.ReauthProof("req-a")
+	// Advance past reauthTTL: the same signed proof is now stale.
+	clk.t = clk.t.Add(16 * time.Minute)
+	if n, _, ok := m.ParseReauthProof(proof); ok {
+		t.Fatalf("stale proof parsed to %q, want refused", n)
+	}
+}
+
+// The demand is signed together with the request fingerprint, so a proof
+// minted for one request cannot be re-used for another: ParseReauthProof
+// returns the fingerprint that was signed at mint time, and a proof never
+// yields a different request id than the one it was minted for.
+func TestReauthProofCarriesTheRequestFingerprint(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	nonceA, idA, ok := m.ParseReauthProof(m.ReauthProof("req-a"))
+	if !ok || idA != "req-a" {
+		t.Fatalf("proof = nonce %q id %q ok %v, want id req-a", nonceA, idA, ok)
+	}
+	nonceB, idB, ok := m.ParseReauthProof(m.ReauthProof("req-b"))
+	if !ok || idB != "req-b" {
+		t.Fatalf("proof = nonce %q id %q ok %v, want id req-b", nonceB, idB, ok)
+	}
+	if nonceA == nonceB || idA == idB {
+		t.Fatal("two distinct requests must yield distinct nonces and request ids")
+	}
+}
+
+func TestReturnTokenRoundTripAndTamper(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	const rq = "client_id=client-a&max_age=0&scope=openid&_reauth=abc.def"
+
+	got, ok := m.VerifyReturnToken(m.ReturnToken(rq))
+	if !ok || got != rq {
+		t.Fatalf("verified return = %q ok=%v, want %q", got, ok, rq)
+	}
+	for _, tok := range []string{"", "garbage", "a.b", m.ReturnToken(rq) + "x"} {
+		if gt, ok := m.VerifyReturnToken(tok); ok {
+			t.Fatalf("token %q verified to %q, want refused", tok, gt)
+		}
+	}
+	// A token signed by a different key is refused.
+	other, _ := session.New([]byte("abcdef0123456789abcdef0123456789"), clk, true, newStore(t).Sessions())
+	if gt, ok := m.VerifyReturnToken(other.ReturnToken(rq)); ok {
+		t.Fatalf("foreign-key return verified to %q, want refused", gt)
+	}
+}
+
+func TestReturnTokenExpires(t *testing.T) {
+	clk := &fixedClock{t: time.Unix(1_700_000_000, 0)}
+	m := newManager(t, clk, true)
+	tok := m.ReturnToken("client_id=client-a")
+	clk.t = clk.t.Add(16 * time.Minute)
+	if gt, ok := m.VerifyReturnToken(tok); ok {
+		t.Fatalf("stale return token verified to %q, want refused", gt)
 	}
 }

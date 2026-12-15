@@ -102,6 +102,7 @@ type repos struct {
 	session *sessionRepo
 	trusted *jwtstate.TrustedIssuerRepo
 	replays *jwtstate.JWTReplayRepo
+	reauths *jwtstate.ReauthRepo
 }
 
 func newRepos(db execer) repos {
@@ -112,6 +113,7 @@ func newRepos(db execer) repos {
 		session: &sessionRepo{db},
 		trusted: jwtstate.NewTrustedIssuerRepo(db, createErr),
 		replays: jwtstate.NewJWTReplayRepo(db),
+		reauths: jwtstate.NewReauthRepo(db),
 	}
 }
 func (r repos) Clients() oauth.ClientRepository               { return r.clients }
@@ -124,6 +126,7 @@ func (r repos) PushedRequests() oauth.PushedRequestRepository { return r.pushed 
 func (r repos) Sessions() oauth.SessionRepository             { return r.session }
 func (r repos) TrustedIssuers() oauth.TrustedIssuerRepository { return r.trusted }
 func (r repos) JWTReplays() oauth.JWTReplayRepository         { return r.replays }
+func (r repos) Reauths() oauth.ReauthRepository               { return r.reauths }
 
 // txBeginner is implemented by the pool-bound execer, so a repository that is
 // not already inside a transaction can open one for a multi-statement operation.

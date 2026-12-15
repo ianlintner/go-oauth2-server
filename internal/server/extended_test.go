@@ -73,7 +73,7 @@ func newExtEnvMode(t *testing.T, registration, conformance bool) *handlerEnv {
 		t.Fatal(err)
 	}
 	deps := server.Deps{
-		Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance,
+		Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance, Clock: clk,
 		RegistrationEnabled: registration, RegistrationScopes: []string{"openid", "read"},
 	}
 	return &handlerEnv{h: server.New(deps), store: st, clock: clk, deps: deps, sess: sess}

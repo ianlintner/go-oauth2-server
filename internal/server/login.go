@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
@@ -37,6 +38,55 @@ func (h *oauthHandlers) renderLogin(w http.ResponseWriter, status int, returnQue
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = loginPage.Execute(w, loginView{ReturnQuery: returnQuery, Error: msg})
+}
+
+// PendingReturnCookie carries the sanitized post-login return query through the
+// login round trip for clients that post credentials directly (the runner does
+// not echo the login form's hidden return_query). Reusing the session cookie
+// name keeps it HttpOnly/Secure/SameSite-consistent and scoped to the login.
+const pendingReturnCookie = "oauth2_return"
+
+const pendingReturnTTL = 15 * time.Minute
+
+// setPendingReturnCookie seals the (already sanitized) return query into an
+// HttpOnly cookie the login form handler can read back. An empty query clears
+// any prior value. The cookie is built field-by-field (not as a struct literal)
+// so the Secure flag is auditable as deployment-following.
+func (h *oauthHandlers) setPendingReturnCookie(w http.ResponseWriter, rq string) {
+	maxAge := -1
+	expires := time.Unix(0, 0)
+	value := ""
+	if rq != "" {
+		value = h.sessions.ReturnToken(rq)
+		maxAge = int(pendingReturnTTL / time.Second)
+		expires = h.clock.Now().Add(pendingReturnTTL)
+	}
+	// #nosec G124 -- Secure follows the deployment (sessions.Secure()); plain
+	// HTTP in conformance test mode, Secure in production.
+	var c http.Cookie
+	c.Name = pendingReturnCookie
+	c.Value = value
+	c.Path = "/"
+	c.MaxAge = maxAge
+	c.Expires = expires
+	c.HttpOnly = true
+	c.Secure = h.sessions.Secure()
+	c.SameSite = http.SameSiteLaxMode
+	http.SetCookie(w, &c)
+}
+
+// pendingReturnQuery recovers a sanitized return query from the pending-return
+// cookie set when the browser was sent to log in, or "" when absent/invalid.
+func (h *oauthHandlers) pendingReturnQuery(r *http.Request) string {
+	c, err := r.Cookie(pendingReturnCookie)
+	if err != nil {
+		return ""
+	}
+	rq, ok := h.sessions.VerifyReturnToken(c.Value)
+	if !ok {
+		return ""
+	}
+	return rq
 }
 
 // loginForm serves the test-mode login form. return_query is carried only if
@@ -73,6 +123,13 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rq := h.sanitizeReturnQuery(p.Get("return_query"))
+	if rq == "" {
+		// The browser form echoes return_query; a direct client (the
+		// conformance runner) posts only credentials. Recover the query the
+		// authorize endpoint left in the pending-return cookie so the
+		// post-login continuation can carry max_age and its proof.
+		rq = h.pendingReturnQuery(r)
+	}
 
 	// The source is the connection's peer address only: no forwarded header
 	// is trusted to identify the caller.
@@ -97,11 +154,25 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash); err != nil {
+	info, err := h.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash)
+	if err != nil {
 		h.fail(w, r, oauth.ServerError(err))
 		return
 	}
 	if rq != "" {
+		// If this login satisfied a re-authentication demand (the carried
+		// query holds a _reauth proof), bind the demand to this exact new
+		// session and to the exact request the demand named when it was
+		// minted — the proof itself carries the signed fingerprint, so a
+		// changed request cannot receive a valid binding. The
+		// post-login authorize recognizes it as the re-authentication and no
+		// other session or request can stand in.
+		if nonce, requestID, ok := h.sessions.ParseReauthProof(fromParams(rq, reauthParam)); ok {
+			rq = replaceReauth(rq, h.sessions.ReauthBinding(nonce, info, requestID))
+		}
+		// The pending return query has been consumed into this redirect; drop
+		// the cookie so a later bare login cannot replay a stale authorization.
+		h.setPendingReturnCookie(w, "")
 		w.Header().Set("Location", "/oauth/authorize?"+rq)
 		w.WriteHeader(http.StatusFound)
 		return

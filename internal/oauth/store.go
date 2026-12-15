@@ -146,7 +146,7 @@ type AuthorizationCode struct {
 	// login session the code was issued under. The zero value marks a
 	// non-browser grant (or a session that predates auth-time tracking) and
 	// means no auth_time claim. It is never invented at redemption.
-	AuthTime time.Time
+	AuthTime  time.Time
 	ExpiresAt time.Time
 }
 
@@ -239,7 +239,17 @@ type PushedRequest struct {
 	Audience string
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
-	ExpiresAt            time.Time
+	// Prompt is the raw, validated prompt value, carried so prompt=none can be
+	// honoured (login_required) instead of an interactive login.
+	Prompt string
+	// MaxAge is the validated OIDC Core §3.1.2.1 max_age in seconds, 0 when
+	// the pushed request did not carry one. It is re-checked against the
+	// login session when the request_uri is presented at /oauth/authorize.
+	MaxAge int64
+	// HasMaxAge distinguishes an absent max_age from max_age=0 (re-authenticate
+	// now), both of which leave MaxAge zero.
+	HasMaxAge bool
+	ExpiresAt time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of
@@ -337,6 +347,19 @@ type JWTReplayRepository interface {
 	// InsertIfAbsent returns ErrConflict when an unexpired entry exists. now
 	// is caller-supplied so expiration checks are deterministic in tests.
 	InsertIfAbsent(ctx context.Context, scope, jti string, now, expiresAt time.Time) error
+}
+
+// ReauthRepository makes a re-authentication binding single use: the exact
+// binding that oversaw one successful max_age re-authentication may issue at
+// most one code, however many times its continuation is replayed within the
+// binding's validity window. An entry lives until expiresAt (the reauth TTL);
+// expired entries may be burned again.
+type ReauthRepository interface {
+	// ConsumeReauth atomically claims a binding by its hash. Exactly one of
+	// any number of concurrent callers succeeds; a second claim returns
+	// ErrAlreadyConsumed. An unexpired entry means the binding was already
+	// spent. now is caller-supplied so expiry is deterministic in tests.
+	ConsumeReauth(ctx context.Context, bindingHash string, now, expiresAt time.Time) error
 }
 
 // Session is a server-side record of one resource-owner login. ID is an opaque
@@ -498,6 +521,7 @@ type Repositories interface {
 	Sessions() SessionRepository
 	TrustedIssuers() TrustedIssuerRepository
 	JWTReplays() JWTReplayRepository
+	Reauths() ReauthRepository
 }
 
 // Store is the storage port every adapter (SQLite now, PostgreSQL later)
