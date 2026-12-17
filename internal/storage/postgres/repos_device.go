@@ -102,7 +102,7 @@ func (r *deviceRepo) Consume(ctx context.Context, hash string, now time.Time) (o
 
 type pushedRepo struct{ db execer }
 
-const pushedCols = `uri_hash, client_id, redirect_uri, scope, audience, state, code_challenge, nonce, authorization_details, prompt, max_age, expires_at`
+const pushedCols = `uri_hash, client_id, redirect_uri, scope, audience, state, code_challenge, nonce, authorization_details, prompt, max_age, response_mode, expires_at`
 
 func scanPushed(row *sql.Row) (oauth.PushedRequest, error) {
 	var (
@@ -111,7 +111,7 @@ func scanPushed(row *sql.Row) (oauth.PushedRequest, error) {
 		maxAge  sql.NullInt64
 		expires int64
 	)
-	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, &p.Audience, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &prompt, &maxAge, &expires); err != nil {
+	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, &p.Audience, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &prompt, &maxAge, &p.ResponseMode, &expires); err != nil {
 		return oauth.PushedRequest{}, err
 	}
 	if maxAge.Valid {
@@ -135,8 +135,8 @@ func (r *pushedRepo) Create(ctx context.Context, p oauth.PushedRequest) error {
 		prompt = p.Prompt
 	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO pushed_requests (`+pushedCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, p.Audience, p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, prompt, maxAge, nanos(p.ExpiresAt))
+		`INSERT INTO pushed_requests (`+pushedCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, p.Audience, p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, prompt, maxAge, p.ResponseMode, nanos(p.ExpiresAt))
 	return createErr(err)
 }
 

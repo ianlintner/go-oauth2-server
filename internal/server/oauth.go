@@ -132,15 +132,23 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	// RFC 9207 §3.1: response_mode is a closed set validated before any
+	// redirect can be issued. An unknown value (e.g. "web_message") is
+	// refused to the resource owner (invalid_request, never redirected).
+	mode, err := authcode.ParseResponseMode(eff.Get("response_mode"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	req, err := h.svc.ValidateAuthRequest(client, redirectURI, eff, fromObject)
 	if err != nil {
-		h.redirectError(w, r, redirectURI, eff.Get("state"), err)
+		h.redirectError(w, r, redirectURI, mode, eff.Get("state"), err)
 		return
 	}
 
 	info, user, loggedIn, err := h.currentSession(r)
 	if err != nil {
-		h.redirectError(w, r, redirectURI, req.State, err)
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, err)
 		return
 	}
 	// prompt (OIDC Core §3.1.2.1). The validated prompt set is carried intact
@@ -176,11 +184,11 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 		// prompt=none must never show a login page: report login_required to
 		// the validated redirect URI with state (OIDC Core §3.1.2.6).
 		if prompts.none {
-			h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
+			h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
 			return
 		}
 		if !h.loginEnabled {
-			h.redirectError(w, r, redirectURI, req.State,
+			h.redirectError(w, r, redirectURI, req.ResponseMode, req.State,
 				oauth.AccessDenied("no resource owner login is available"))
 			return
 		}
@@ -189,7 +197,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.svc.CheckUserScope(user, req.Scope); err != nil {
-		h.redirectError(w, r, redirectURI, req.State, err)
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, err)
 		return
 	}
 	// No code exists until the resource owner has approved this client for
@@ -197,7 +205,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	// decision also consumes prompt=consent exactly once via the server-signed
 	// single-use binding the approve action returns.
 	forceConsent := prompts.consent && !h.consentDone(p, info, reqID)
-	if h.requireApproval(w, r, info, user, req.Client.ID, authcode.ApprovalScope(req), carry, redirectURI, req.State, prompts, forceConsent, reqID) {
+	if h.requireApproval(w, r, info, user, req.Client.ID, authcode.ApprovalScope(req), carry, redirectURI, req.ResponseMode, req.State, prompts, forceConsent, reqID) {
 		return
 	}
 
@@ -214,10 +222,10 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
-		h.redirectError(w, r, redirectURI, req.State, err)
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, err)
 		return
 	}
-	h.redirect(w, redirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
+	h.deliverResponse(w, redirectURI, req.ResponseMode, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
 }
 
 // resolveFront performs the non-redirectable checks of a front-channel
@@ -295,7 +303,7 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 		// login_required to the pushed request's (now-trusted) redirect URI
 		// with state and iss (OIDC Core §3.1.2.6).
 		if prompts.none {
-			h.redirectError(w, r, pre.RedirectURI, pre.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
+			h.redirectError(w, r, pre.RedirectURI, pre.ResponseMode, pre.State, oauth.NewError(oauth.Code("login_required"), "the resource owner is not authenticated"))
 			return
 		}
 		if !h.loginEnabled {
@@ -317,7 +325,7 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	// swapped by the approve action, consumed at issuance. pushedCarry keeps
 	// any _reauth binding across the consent detour.
 	forceConsent := prompts.consent && !h.consentDone(p, info, reqID)
-	if h.requireApproval(w, r, info, user, pre.Client.ID, authcode.ApprovalScope(pre), pushedCarry.Encode(), pre.RedirectURI, pre.State, prompts, forceConsent, reqID) {
+	if h.requireApproval(w, r, info, user, pre.Client.ID, authcode.ApprovalScope(pre), pushedCarry.Encode(), pre.RedirectURI, pre.ResponseMode, pre.State, prompts, forceConsent, reqID) {
 		return
 	}
 	if h.spendReauth(w, r, p, pre, pre.RedirectURI, false, reqID, url.Values{"client_id": {clientID}, "request_uri": {requestURI}}.Encode()) {
@@ -335,10 +343,10 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	req.AuthTime = info.AuthTime
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
-		h.redirectError(w, r, req.RedirectURI, req.State, err)
+		h.redirectError(w, r, req.RedirectURI, req.ResponseMode, req.State, err)
 		return
 	}
-	h.redirect(w, req.RedirectURI, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
+	h.deliverResponse(w, req.RedirectURI, req.ResponseMode, url.Values{"code": {code}, "state": nonEmpty(req.State), "iss": {h.issuer}})
 }
 
 // currentSession resolves the request to its live session info and user. A
@@ -466,6 +474,9 @@ func authRequestID(p oauth.Params, req authcode.AuthRequest) string {
 	if req.Prompt != "" {
 		v.Set("prompt", req.Prompt)
 	}
+	if req.ResponseMode != "" {
+		v.Set("response_mode", req.ResponseMode)
+	}
 	if ru := p.Get("request_uri"); ru != "" {
 		v.Set("request_uri", ru)
 	}
@@ -565,7 +576,7 @@ func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oa
 	tok := p.Get(reauthParam)
 	if tok == "" {
 		if !h.loginEnabled {
-			h.redirectError(w, r, redirectURI, req.State, oauth.AccessDenied("no resource owner login is available"))
+			h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.AccessDenied("no resource owner login is available"))
 			return true
 		}
 		h.redirectToLogin(w, carryQuery, true, reqID)
@@ -575,13 +586,13 @@ func (h *oauthHandlers) spendReauth(w http.ResponseWriter, r *http.Request, p oa
 		return false
 	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
 		if !h.loginEnabled {
-			h.redirectError(w, r, redirectURI, req.State, oauth.AccessDenied("no resource owner login is available"))
+			h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.AccessDenied("no resource owner login is available"))
 			return true
 		}
 		h.redirectToLogin(w, carryQuery, true, reqID)
 		return true
 	} else {
-		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.ServerError(err))
 		return true
 	}
 }
@@ -597,16 +608,16 @@ func (h *oauthHandlers) spendConsent(w http.ResponseWriter, r *http.Request, p o
 	}
 	tok := p.Get(consentParam)
 	if tok == "" || !h.sessions.VerifyConsentBinding(tok, info.RecordID, reqID) {
-		h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("consent_required"), "fresh consent is required"))
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.NewError(oauth.Code("consent_required"), "fresh consent is required"))
 		return true
 	}
 	if err := h.svc.ConsumeConsentBinding(r.Context(), h.sessions.ConsentBindingHash(tok)); err == nil {
 		return false
 	} else if errors.Is(err, oauth.ErrAlreadyConsumed) {
-		h.redirectError(w, r, redirectURI, req.State, oauth.NewError(oauth.Code("consent_required"), "the consent decision was already used"))
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.NewError(oauth.Code("consent_required"), "the consent decision was already used"))
 		return true
 	} else {
-		h.redirectError(w, r, redirectURI, req.State, oauth.ServerError(err))
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.ServerError(err))
 		return true
 	}
 }
@@ -629,9 +640,10 @@ func (h *oauthHandlers) redirectToLogin(w http.ResponseWriter, rq string, needRe
 	w.WriteHeader(http.StatusFound)
 }
 
-// redirectError delivers an error to the validated redirect URI. state is
-// echoed and iss attached so the client can detect mix-up attacks (RFC 9207 §2).
-func (h *oauthHandlers) redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state string, err error) {
+// redirectError delivers a redirectable authorization error to the validated
+// redirect URI in the requested response mode. state is echoed and iss
+// attached so the client can detect mix-up attacks (RFC 9207 §2).
+func (h *oauthHandlers) redirectError(w http.ResponseWriter, r *http.Request, redirectURI, responseMode, state string, err error) {
 	e := oauth.AsError(err)
 	if e.Code == oauth.CodeServerError {
 		h.log.ErrorContext(r.Context(), "authorization request failed", "error", e.Cause)
@@ -643,20 +655,7 @@ func (h *oauthHandlers) redirectError(w http.ResponseWriter, r *http.Request, re
 	if state != "" {
 		v.Set("state", state)
 	}
-	h.redirect(w, redirectURI, v)
-}
-
-// redirect sends the browser to target with params appended to the target's
-// existing query (a registered redirect URI may carry one, RFC 6749 §3.1.2).
-func (h *oauthHandlers) redirect(w http.ResponseWriter, target string, params url.Values) {
-	loc := target
-	sep := "?"
-	if strings.Contains(target, "?") {
-		sep = "&"
-	}
-	loc += sep + params.Encode()
-	w.Header().Set("Location", loc)
-	w.WriteHeader(http.StatusFound)
+	h.deliverResponse(w, redirectURI, responseMode, v)
 }
 
 func nonEmpty(s string) []string {
@@ -692,7 +691,7 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt", "max_age", reauthParam, consentParam,
+	"authorization_details", "prompt", "max_age", "response_mode", reauthParam, consentParam,
 }
 
 // ---- POST /oauth/token ----
@@ -806,6 +805,7 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		"introspection_endpoint_auth_methods_supported":  []string{authcode.MethodBasic, authcode.MethodPost},
 		"revocation_endpoint_auth_methods_supported":     []string{authcode.MethodBasic, authcode.MethodPost, "none"},
 		"authorization_response_iss_parameter_supported": true,
+		"response_modes_supported":                       []string{"query", "fragment", "form_post"},
 		"pushed_authorization_request_endpoint":          base + "/oauth/par",
 		// RFC 9101 §10.1 / RFC 9126 §5 and RFC 9396 §10.
 		"request_parameter_supported":                 true,

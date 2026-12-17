@@ -66,7 +66,7 @@ type consentView struct {
 // consent — and each has its more specific error under prompt=none
 // (login_required and consent_required), so interaction_required is never
 // reachable here (see the epic PR note: no case reaches it).
-func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, info session.Info, user oauth.User, clientID, scope, returnQuery, redirectURI, state string, prompts promptSet, forceConsent bool, requestID string) (done bool) {
+func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, info session.Info, user oauth.User, clientID, scope, returnQuery, redirectURI, responseMode, state string, prompts promptSet, forceConsent bool, requestID string) (done bool) {
 	ok, err := h.svc.Approved(r.Context(), user.ID, clientID, scope)
 	if err != nil {
 		h.fail(w, r, err)
@@ -85,7 +85,7 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 		if redirectURI == "" {
 			h.fail(w, r, required)
 		} else {
-			h.redirectError(w, r, redirectURI, state, required)
+			h.redirectError(w, r, redirectURI, responseMode, state, required)
 		}
 		return true
 	}
@@ -98,7 +98,7 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 		if redirectURI == "" {
 			h.fail(w, r, denied)
 		} else {
-			h.redirectError(w, r, redirectURI, state, denied)
+			h.redirectError(w, r, redirectURI, responseMode, state, denied)
 		}
 		return true
 	}
@@ -286,7 +286,7 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 		// request's redirect URI has already been validated (consentRequest
 		// calls PreviewPushed/resolveFront), so redirecting access_denied
 		// through it is safe and required by OIDC Core §3.1.2.6.
-		h.redirectError(w, r, redirectURI, req.State, oauth.AccessDenied("the resource owner denied the request"))
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.AccessDenied("the resource owner denied the request"))
 	default:
 		h.fail(w, r, oauth.InvalidRequest("decision must be approve or deny"))
 	}
