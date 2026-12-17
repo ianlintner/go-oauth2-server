@@ -122,5 +122,6 @@ func (h *oauthHandlers) formPost(w http.ResponseWriter, target string, params ur
 	hd.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; script-src 'sha256-"+cspScriptHash+"'")
 
 	w.WriteHeader(http.StatusOK)
-	_ = formPostTemplate.Execute(w, formPostView{Action: template.URL(target), Params: fields})
+	// nosemgrep: go.lang.security.audit.xss.template-html-does-not-escape.unsafe-template-type -- target is the exact registered redirect URI, validated by MatchRedirectURI + RedirectSchemeAllowed before deliverResponse is reachable; template.URL is required so RFC 8252 native schemes (com.example.app:/oauth2redirect) are not rewritten to #ZgotmplZ.
+	_ = formPostTemplate.Execute(w, formPostView{Action: template.URL(target), Params: fields}) // #nosec G203 -- target is validated; see above
 }
