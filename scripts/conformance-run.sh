@@ -240,10 +240,33 @@ if [ "$logout" -eq 1 ]; then
   fi
 fi
 
-# Disposable test-only session secret, split so scanners do not mistake a
-# fixed conformance fixture for a real credential.
-test_session_secret_a=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
-test_session_secret_b=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
+# Disposable test-only session secret. Generated at run time (32 hex bytes)
+# rather than hard-coded, so no fixed credential-looking literal is committed.
+test_session_secret="$(openssl rand -hex 16)"
+
+# Resolve the profile set, and fail closed on report-path misuse, *before* any
+# SUT build or server start so an invalid invocation never wastes work or
+# leaves a temp server alive.
+profiles=(core token-lifecycle oidc-basic extended-grants sender-constrained)
+if [ "$ops" -eq 1 ]; then
+  profiles=(operations)
+elif [ -n "${CONFORMANCE_PROFILE:-}" ]; then
+  case "$CONFORMANCE_PROFILE" in
+    core|token-lifecycle|oidc-basic|extended-grants|sender-constrained|hardening) profiles=("$CONFORMANCE_PROFILE") ;;
+    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations, hardening)" >&2; exit 1 ;;
+  esac
+fi
+
+# --report is a single file: a multi-profile run would silently overwrite it,
+# and logout's per-profile reports must not race with the explicit path.
+if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ "${#profiles[@]}" -gt 1 ]; then
+  echo "CONFORMANCE_REPORT_PATH requires a single profile" >&2
+  exit 1
+fi
+if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ -n "${OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR:-}" ]; then
+  echo "CONFORMANCE_REPORT_PATH and OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR are mutually exclusive" >&2
+  exit 1
+fi
 
 case "$sut" in
   go)
@@ -255,7 +278,7 @@ case "$sut" in
     OAUTH2_ENVIRONMENT=test \
     OAUTH2_ISSUER="$issuer" \
     OAUTH2_SIGNING_KEY_FILE="$work/signing.key" \
-    OAUTH2_SESSION_SECRET="${test_session_secret_a}${test_session_secret_b}" \
+    OAUTH2_SESSION_SECRET="${test_session_secret}" \
     OAUTH2_COOKIE_SECURE=false \
     OAUTH2_CONFORMANCE_MODE=1 \
     OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" \
@@ -318,27 +341,6 @@ fi
 mkdir -p "$work/scenarios/local"
 cp -R "$contract_dir/scenarios/." "$work/scenarios/"
 cp -R "$repo_root/conformance/scenarios/." "$work/scenarios/local/"
-
-profiles=(core token-lifecycle oidc-basic extended-grants sender-constrained)
-if [ "$ops" -eq 1 ]; then
-  profiles=(operations)
-elif [ -n "${CONFORMANCE_PROFILE:-}" ]; then
-  case "$CONFORMANCE_PROFILE" in
-    core|token-lifecycle|oidc-basic|extended-grants|sender-constrained|hardening) profiles=("$CONFORMANCE_PROFILE") ;;
-    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations, hardening)" >&2; exit 1 ;;
-  esac
-fi
-
-# --report is a single file: a multi-profile run would silently overwrite it,
-# and logout's per-profile reports must not race with the explicit path.
-if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ "${#profiles[@]}" -gt 1 ]; then
-  echo "CONFORMANCE_REPORT_PATH requires a single profile" >&2
-  exit 1
-fi
-if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ -n "${OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR:-}" ]; then
-  echo "CONFORMANCE_REPORT_PATH and OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR are mutually exclusive" >&2
-  exit 1
-fi
 
 for profile in "${profiles[@]}"; do
   report_flag=()

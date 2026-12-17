@@ -126,7 +126,6 @@ users:
 		"acr levels number item":     "    acr_levels: [123]\n",
 		"acr levels bool item":       "    acr_levels: [true]\n",
 		"acr levels null item":       "    acr_levels: [null]\n",
-		"unknown top key":            "seed_revision: 1\n",
 		"unknown user key":           "    acr_values: urn:example:loa:2\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,6 +139,63 @@ users:
 				t.Fatal("LoadSeed accepted an invalid seed")
 			}
 		})
+	}
+}
+
+// D-SEED-2: unknown *top-level* seed sections are ignored with a single
+// warning naming them, and must not fail startup; recognised sections stay
+// fail-closed, so an unknown key nested inside them still aborts.
+func TestSeedIgnoresUnknownTopLevelSections(t *testing.T) {
+	var warnings []string
+	orig := conformance.WarnFunc()
+	conformance.SetWarnFunc(func(msg string, args ...any) {
+		for _, a := range args {
+			if v, ok := a.(string); ok && (strings.Contains(v, "alg-agility") || strings.Contains(v, "future_v2")) {
+				warnings = append(warnings, v)
+			}
+		}
+	})
+	defer func() { conformance.SetWarnFunc(orig) }()
+
+	body := `issuer: http://localhost:8080
+alg-agility: {key_rotation: true}
+future_v2: 1
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+users:
+  - username: u
+    password: p
+`
+	seed, err := conformance.LoadSeed(writeSeed(t, body))
+	if err != nil {
+		t.Fatalf("LoadSeed should ignore unknown top-level sections: %v", err)
+	}
+	if len(seed.Clients) != 1 || len(seed.Users) != 1 {
+		t.Fatalf("recognised sections not applied: %+v", seed)
+	}
+	joined := strings.Join(warnings, "|")
+	if !strings.Contains(joined, "alg-agility") || !strings.Contains(joined, "future_v2") {
+		t.Fatalf("warning did not name both ignored sections: %v", warnings)
+	}
+
+	// Positive control: an unknown key *inside* a recognised section still
+	// fails closed, unaffected by the top-level relaxation.
+	bad := `issuer: http://localhost:8080
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+    bogus: 1
+users:
+  - username: u
+    password: p
+`
+	if _, err := conformance.LoadSeed(writeSeed(t, bad)); err == nil {
+		t.Fatal("unknown nested key was not rejected")
 	}
 }
 
@@ -193,7 +249,6 @@ func TestLoadSeedRejectsSchemaViolations(t *testing.T) {
 		"empty clients":         okIssuer + "clients: []\n" + okUsers,
 		"missing users":         okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\n",
 		"empty users":           okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\nusers: []\n",
-		"unknown top key":       okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\n" + okUsers + "extra: 1\n",
 		"unknown client key":    okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb], bogus: 1}\n" + okUsers,
 		"empty client id":       okIssuer + "clients:\n  - {client_id: '', redirect_uris: [https://c/cb]}\n" + okUsers,
 		"no redirect uris":      okIssuer + "clients:\n  - {client_id: c, redirect_uris: []}\n" + okUsers,

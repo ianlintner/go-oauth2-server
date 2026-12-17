@@ -33,9 +33,11 @@ f99369489cfea0d25ff0b29caece2992de07ea50:scripts/conformance-run.sh:generic-api-
 9fd47f2013fc741166a2d7a78abd0e11ef1b1dde:scripts/sut-smoke.sh:generic-api-key:44
 c2e00a581351e08b43a38edfecb8f10c8c5015ca:scripts/sut-smoke.sh:generic-api-key:44
 
-# G-10 scanner fix round: the intermediate commit briefly named the same
-# test-only value via a variable before it was restored to the allowlisted
-# inline form in the next commit.
+# G-10 (work branch history): intermediate commits briefly held the fixed
+# test-only session secret as a literal before it was replaced with a runtime
+# `openssl rand -hex 16` value in the follow-up commit. Those revisions stay
+# reachable on this branch, so their fingerprints are pinned here. The shipped
+# code no longer hard-codes the value.
 f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/conformance-run.sh:generic-api-key:245
 f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/sut-smoke.sh:generic-api-key:48
 2780b197d1c0eaa7d923bfefddd2b7ad420441f6:scripts/conformance-run.sh:generic-api-key:254
@@ -44,7 +46,6 @@ f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/conformance-run.sh:generic-api-
 f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/conformance-run.sh:generic-api-key:246
 f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/sut-smoke.sh:generic-api-key:48
 f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/sut-smoke.sh:generic-api-key:49
-
 # DPoP server-nonce unit tests — synthetic HMAC test keys.
 #
 # fceb445 is the one revision holding these literals; the shipped revision of
