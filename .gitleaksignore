@@ -36,8 +36,10 @@ c2e00a581351e08b43a38edfecb8f10c8c5015ca:scripts/sut-smoke.sh:generic-api-key:44
 # G-10 scanner fix round: the intermediate commit briefly named the same
 # test-only value via a variable before it was restored to the allowlisted
 # inline form in the next commit.
-f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/conformance-run.sh:generic-api-key:***
-f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/sut-smoke.sh:generic-api-key:***
+f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/conformance-run.sh:generic-api-key:245
+f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/sut-smoke.sh:generic-api-key:48
+2780b197d1c0eaa7d923bfefddd2b7ad420441f6:scripts/conformance-run.sh:generic-api-key:254
+2780b197d1c0eaa7d923bfefddd2b7ad420441f6:scripts/sut-smoke.sh:generic-api-key:47
 
 # DPoP server-nonce unit tests — synthetic HMAC test keys.
 #
