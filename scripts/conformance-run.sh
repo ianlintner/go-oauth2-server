@@ -240,10 +240,6 @@ if [ "$logout" -eq 1 ]; then
   fi
 fi
 
-# Fixed test-only session secret; never used outside disposable conformance runs.
-# nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret
-test_session_secret=0123456789abcdef0123456789abcdef
-
 case "$sut" in
   go)
     go build -o "$work/oauth2-server" ./cmd/oauth2-server
@@ -254,7 +250,8 @@ case "$sut" in
     OAUTH2_ENVIRONMENT=test \
     OAUTH2_ISSUER="$issuer" \
     OAUTH2_SIGNING_KEY_FILE="$work/signing.key" \
-    OAUTH2_SESSION_SECRET="$test_session_secret" \
+# nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret -- fixed test-only value (allowlisted in .gitleaksignore).
+    OAUTH2_SESSION_SECRET=0123456789abcdef0123456789abcdef \
     OAUTH2_COOKIE_SECURE=false \
     OAUTH2_CONFORMANCE_MODE=1 \
     OAUTH2_CONFORMANCE_SEED="$work/seed.yaml" \

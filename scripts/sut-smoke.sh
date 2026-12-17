@@ -43,10 +43,8 @@ YAML
 export OAUTH2_ENVIRONMENT=development
 export OAUTH2_ISSUER="http://localhost:$port"
 export OAUTH2_SIGNING_KEY_FILE="$work/signing.key"
-# Fixed test-only session secret; the negative cases must be refused by config.
-# nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret
-test_session_secret=0123456789abcdef0123456789abcdef
-export OAUTH2_SESSION_SECRET="$test_session_secret"
+# nosemgrep: generic.secrets.security.detected-generic-secret.detected-generic-secret -- fixed test-only value (allowlisted in .gitleaksignore).
+export OAUTH2_SESSION_SECRET=0123456789abcdef0123456789abcdef
 
 # expect_refusal NAME ENV...: the binary must exit nonzero under that env.
 expect_refusal() {
