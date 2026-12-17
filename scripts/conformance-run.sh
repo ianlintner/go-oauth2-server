@@ -7,6 +7,14 @@
 #
 #   CONFORMANCE_PROFILE=sender-constrained
 #     - optional: run just one profile (default: all five, in the order below)
+#   CONFORMANCE_PROFILE=hardening
+#     - temporarily accepted as a single profile; its dedicated --sut-config
+#       branch and claim land in later G-10 slices.
+#
+#   CONFORMANCE_REPORT_PATH=/path/to/report.json
+#     - optional: forward the runner's --report to this exact file. Requires a
+#       single profile (so five runs cannot silently overwrite one another) and
+#       is mutually exclusive with OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR.
 #
 #   CONFORMANCE_PROFILE=operations
 #     - run the full contract operations tree in its own step. The runner's mock
@@ -311,15 +319,28 @@ if [ "$ops" -eq 1 ]; then
   profiles=(operations)
 elif [ -n "${CONFORMANCE_PROFILE:-}" ]; then
   case "$CONFORMANCE_PROFILE" in
-    core|token-lifecycle|oidc-basic|extended-grants|sender-constrained) profiles=("$CONFORMANCE_PROFILE") ;;
-    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations)" >&2; exit 1 ;;
+    core|token-lifecycle|oidc-basic|extended-grants|sender-constrained|hardening) profiles=("$CONFORMANCE_PROFILE") ;;
+    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations, hardening)" >&2; exit 1 ;;
   esac
+fi
+
+# --report is a single file: a multi-profile run would silently overwrite it,
+# and logout's per-profile reports must not race with the explicit path.
+if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ "${#profiles[@]}" -gt 1 ]; then
+  echo "CONFORMANCE_REPORT_PATH requires a single profile" >&2
+  exit 1
+fi
+if [ -n "${CONFORMANCE_REPORT_PATH:-}" ] && [ -n "${OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR:-}" ]; then
+  echo "CONFORMANCE_REPORT_PATH and OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR are mutually exclusive" >&2
+  exit 1
 fi
 
 for profile in "${profiles[@]}"; do
   report_flag=()
   if [ "$logout" -eq 1 ] && [ -n "$logout_report_dir" ]; then
     report_flag=(--report "$logout_report_dir/${profile}-report.json")
+  elif [ -n "${CONFORMANCE_REPORT_PATH:-}" ]; then
+    report_flag=(--report "$CONFORMANCE_REPORT_PATH")
   fi
   echo "== contract runner: ${profile} profile against the ${sut} server (port ${port}) =="
   pnpm --dir "$contract_dir/runner" exec tsx src/cli.ts run \

@@ -34,6 +34,32 @@ type Seed struct {
 	Users       []User       `yaml:"users"`
 	// MTLS is the optional SUT interface v2 `mtls` trust anchor.
 	MTLS *MTLS `yaml:"mtls"`
+	// SeedVersion is the additive Seed v1 version marker. Absent means 1
+	// (per schemas/seed.schema.json); any explicit other value is rejected.
+	SeedVersion *int `yaml:"seed_version"`
+	// ProtectedResources is accepted as an opaque sequence and ignored in
+	// G-10; its shape and RFC 8707/9728 semantics are deferred to G-11.
+	ProtectedResources []any `yaml:"protected_resources"`
+}
+
+// StrictStringList is a YAML string sequence that rejects implicit scalar
+// coercion: yaml.v3 would otherwise silently turn [123], [true] or [null]
+// into strings.
+type StrictStringList []string
+
+func (s *StrictStringList) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return fmt.Errorf("must be a sequence of strings")
+	}
+	out := make([]string, 0, len(n.Content))
+	for _, item := range n.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+			return fmt.Errorf("sequence items must be strings")
+		}
+		out = append(out, item.Value)
+	}
+	*s = out
+	return nil
 }
 
 // MTLS carries the public CA certificate the mTLS listener trusts for client
@@ -82,6 +108,8 @@ type User struct {
 	Email              *string  `yaml:"email"`
 	Scopes             []string `yaml:"scopes"`
 	AutoApproveClients []string `yaml:"auto_approve_clients"`
+	// ACRLevels is accepted and ignored in G-10 (ACR behavior is G-11).
+	ACRLevels StrictStringList `yaml:"acr_levels"`
 }
 
 var algPattern = regexp.MustCompile(`^(RS|ES|PS|HS)[0-9]{3}$`)
@@ -134,6 +162,9 @@ func LoadSeed(path string) (*Seed, error) {
 }
 
 func (s *Seed) validate() error {
+	if s.SeedVersion != nil && *s.SeedVersion != 1 {
+		return fmt.Errorf("seed_version %d is not supported (only 1, or absent)", *s.SeedVersion)
+	}
 	u, err := url.Parse(s.Issuer)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("issuer %q must be an absolute http(s) URL", s.Issuer)
