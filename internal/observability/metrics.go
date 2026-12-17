@@ -99,6 +99,7 @@ func (m *Metrics) Wrap(next http.Handler) http.Handler {
 		if method != http.MethodGet && method != http.MethodPost {
 			method = "other"
 		}
+		// #nosec G115 -- sw.status is an HTTP status code (100..599), so status/100 is 1..5.
 		statusClass := string('0'+rune(sw.status/100)) + "xx"
 		labels := []string{method, route, statusClass}
 		m.requests.WithLabelValues(labels...).Inc()

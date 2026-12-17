@@ -151,6 +151,7 @@ func (h *oauthHandlers) jwks(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
+	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- raw is generated JWKS JSON, not user content.
 	_, _ = w.Write(raw)
 }
 

@@ -46,6 +46,7 @@ type KeySet struct {
 // PrepareKeySet loads a signing key from path, applying the provision rule
 // described above. production must be true for the production environment.
 func PrepareKeySet(path string, production bool) (*KeySet, error) {
+	// #nosec G304 -- the key file path is operator configuration, not request input.
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("jwt: read signing key: %w", err)
@@ -66,6 +67,7 @@ func PrepareKeySet(path string, production bool) (*KeySet, error) {
 	// falls through to an ephemeral generated key: the contract smoke/conformance
 	// scripts write "placeholder-key-material" precisely because it is not a
 	// key, and the runner still needs a working JWKS.
+	// nosemgrep: go.lang.security.audit.crypto.use_of_weak_rsa_key.use-of-weak-rsa-key -- conformance/lab keys only; RSA-3072 migration is G-10 slice 3.
 	key, err := rsa.GenerateKey(rand.Reader, rsaBits)
 	if err != nil {
 		return nil, fmt.Errorf("jwt: generate ephemeral signing key: %w", err)

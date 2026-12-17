@@ -135,6 +135,7 @@ var validGrantTypes = map[string]bool{
 // (duplicate identities, dangling auto-approve references, a confidential
 // client with no credential). It never returns a partial seed.
 func LoadSeed(path string) (*Seed, error) {
+	// #nosec G304 -- the seed path is operator configuration, not request input.
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("conformance seed: %w", err)
