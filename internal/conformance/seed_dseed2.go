@@ -52,6 +52,14 @@ func dropUnknownTopLevel(doc *yaml.Node) {
 	var ignored []string
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key, val := root.Content[i], root.Content[i+1]
+		// Only scalar string keys are matchable top-level sections. A non-string
+		// key (e.g. a YAML merge key `<<` or an alias) is preserved verbatim for
+		// the strict decoder to resolve or reject, so merge/anchor semantics are
+		// never silently dropped from a seed.
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+			kept = append(kept, key, val)
+			continue
+		}
 		if seedTopLevelKeys[key.Value] {
 			kept = append(kept, key, val)
 		} else {

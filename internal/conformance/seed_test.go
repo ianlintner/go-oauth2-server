@@ -147,8 +147,10 @@ users:
 // fail-closed, so an unknown key nested inside them still aborts.
 func TestSeedIgnoresUnknownTopLevelSections(t *testing.T) {
 	var warnings []string
+	var warnCalls int
 	orig := conformance.WarnFunc()
 	conformance.SetWarnFunc(func(msg string, args ...any) {
+		warnCalls++
 		for _, a := range args {
 			if v, ok := a.(string); ok && (strings.Contains(v, "alg-agility") || strings.Contains(v, "future_v2")) {
 				warnings = append(warnings, v)
@@ -179,6 +181,11 @@ users:
 	joined := strings.Join(warnings, "|")
 	if !strings.Contains(joined, "alg-agility") || !strings.Contains(joined, "future_v2") {
 		t.Fatalf("warning did not name both ignored sections: %v", warnings)
+	}
+	// D-SEED-2 requires exactly ONE warning naming the ignored sections, not one
+	// per section.
+	if warnCalls != 1 {
+		t.Fatalf("warning fired %d times, want exactly once", warnCalls)
 	}
 
 	// Positive control: an unknown key *inside* a recognised section still
@@ -273,6 +280,30 @@ func TestLoadSeedRejectsSchemaViolations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := conformance.LoadSeed(writeSeed(t, body)); err == nil {
 				t.Fatal("LoadSeed accepted an invalid seed")
+			}
+		})
+	}
+}
+
+func TestLoadSeedRejectsMultiDocument(t *testing.T) {
+	valid := `issuer: http://localhost:8080
+clients:
+  - {client_id: c, public: true, token_endpoint_auth_method: none, redirect_uris: [https://c/cb]}
+users:
+  - {username: u, password: p}
+`
+	for name, suffix := range map[string]string{
+		"second document":  "\n---\nissuer: http://evil.example\n",
+		"malformed second": "\n---\n[1,2\n",
+		"empty second":      "\n---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := conformance.LoadSeed(writeSeed(t, valid+suffix))
+			if err == nil {
+				t.Fatal("LoadSeed accepted a multi-document seed")
+			}
+			if !strings.Contains(err.Error(), "exactly one document") {
+				t.Fatalf("err = %v, want exactly-one-document message", err)
 			}
 		})
 	}

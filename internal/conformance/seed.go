@@ -145,12 +145,24 @@ func LoadSeed(path string) (*Seed, error) {
 	}
 	defer f.Close()
 
+	dec := yaml.NewDecoder(f)
 	var doc yaml.Node
-	if err := yaml.NewDecoder(f).Decode(&doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("conformance seed: file is empty")
 		}
 		return nil, fmt.Errorf("conformance seed: %w", err)
+	}
+
+	// Reject a multi-document stream up front, before any pruning, so a second
+	// document never silently loads and a partial seed is never returned. This
+	// must run against the original file decoder: re-encoded bytes are always a
+	// single document.
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		// A malformed second document also lands here (Decode returns a parse
+		// error rather than io.EOF), which is exactly what we want: fail closed.
+		return nil, errors.New("conformance seed: must contain exactly one document")
 	}
 
 	// D-SEED-2: drop unknown top-level sections (warn once, name them) before
@@ -169,10 +181,6 @@ func LoadSeed(path string) (*Seed, error) {
 	var seed Seed
 	if err := strict.Decode(&seed); err != nil {
 		return nil, fmt.Errorf("conformance seed: %w", err)
-	}
-	var extra yaml.Node
-	if err := strict.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("conformance seed: must contain exactly one document")
 	}
 
 	if err := seed.validate(); err != nil {
