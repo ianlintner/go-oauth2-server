@@ -242,8 +242,8 @@ fi
 
 # Disposable test-only session secret, split so scanners do not mistake a
 # fixed conformance fixture for a real credential.
-test_session_secret_a=0123456789abcdef
-test_session_secret_b=0123456789abcdef
+test_session_secret_a=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
+test_session_secret_b=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
 
 case "$sut" in
   go)

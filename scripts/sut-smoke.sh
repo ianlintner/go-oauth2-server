@@ -45,8 +45,8 @@ export OAUTH2_ISSUER="http://localhost:$port"
 export OAUTH2_SIGNING_KEY_FILE="$work/signing.key"
 # Disposable test-only session secret, split so scanners do not mistake a
 # fixed smoke-test fixture for a real credential.
-test_session_secret_a=0123456789abcdef
-test_session_secret_b=0123456789abcdef
+test_session_secret_a=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
+test_session_secret_b=0123456789abcdef # gitleaks:allow - fixed test-only fixture half
 export OAUTH2_SESSION_SECRET="${test_session_secret_a}${test_session_secret_b}"
 
 # expect_refusal NAME ENV...: the binary must exit nonzero under that env.

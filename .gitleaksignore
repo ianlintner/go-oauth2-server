@@ -40,6 +40,10 @@ f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/conformance-run.sh:generic-api-
 f6f03b52ab3026bdcf85c3649286a1a821f3a056:scripts/sut-smoke.sh:generic-api-key:48
 2780b197d1c0eaa7d923bfefddd2b7ad420441f6:scripts/conformance-run.sh:generic-api-key:254
 2780b197d1c0eaa7d923bfefddd2b7ad420441f6:scripts/sut-smoke.sh:generic-api-key:47
+f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/conformance-run.sh:generic-api-key:245
+f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/conformance-run.sh:generic-api-key:246
+f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/sut-smoke.sh:generic-api-key:48
+f91962f1b6124c7f216ae9c050411359030fc0aa:scripts/sut-smoke.sh:generic-api-key:49
 
 # DPoP server-nonce unit tests — synthetic HMAC test keys.
 #
