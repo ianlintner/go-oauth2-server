@@ -105,13 +105,13 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 	if match == nil {
 		t.Fatal("conformance-contract.yaml must pin a full 40-hex commit")
 	}
-	if !strings.HasPrefix(match[1], "22561c2") {
+	if !strings.HasPrefix(match[1], "d033aeb") {
 		t.Fatalf("unexpected CI contract pin %s; update the docs and this test", match[1])
 	}
 
 	manifest := repoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"22561c277a833b97d0e459e6e7c6ab13ce8ce0c0", "Both this manifest and conformance-contract.yaml")
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "Both this manifest and conformance-contract.yaml")
 	requireNotContains(t, "conformance.yaml", manifest,
 		"also pinned in conformance-contract.yaml",
 		"b7620924068f32c8800cb23c8d47b6c1b2b6c583",
@@ -119,7 +119,7 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 
 	sender := repoFile(t, "docs/sender-constrained.md")
 	requireContains(t, "docs/sender-constrained.md", sender,
-		"Pinned contract: `22561c2`", "12 are `stable`",
+		"Pinned contract: `d033aeb`", "12 are `stable`",
 		"8 DPoP scenarios", "4 mTLS scenarios", "dpop.signature-verified",
 		"mtls.tls-client-auth-dn")
 	requireNotContains(t, "docs/sender-constrained.md", sender,
@@ -128,7 +128,7 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 
 	oidc := repoFile(t, "docs/oidc-session.md")
 	requireContains(t, "docs/oidc-session.md", oidc,
-		"Pinned contract: `22561c2`",
+		"Pinned contract: `d033aeb`",
 		"`oidc-basic.prompt.max-age-and-auth-time`",
 	)
 }

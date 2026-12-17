@@ -43,7 +43,10 @@ YAML
 export OAUTH2_ENVIRONMENT=development
 export OAUTH2_ISSUER="http://localhost:$port"
 export OAUTH2_SIGNING_KEY_FILE="$work/signing.key"
-export OAUTH2_SESSION_SECRET=0123456789abcdef0123456789abcdef
+# Disposable test-only session secret. Generated at run time (32 hex bytes)
+# rather than hard-coded, so no fixed credential-looking literal is committed:
+# there is nothing for a secret-pattern scanner to flag or allowlist.
+export OAUTH2_SESSION_SECRET="$(openssl rand -hex 16)"
 
 # expect_refusal NAME ENV...: the binary must exit nonzero under that env.
 expect_refusal() {

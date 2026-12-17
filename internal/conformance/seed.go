@@ -7,6 +7,7 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,32 @@ type Seed struct {
 	Users       []User       `yaml:"users"`
 	// MTLS is the optional SUT interface v2 `mtls` trust anchor.
 	MTLS *MTLS `yaml:"mtls"`
+	// SeedVersion is the additive Seed v1 version marker. Absent means 1
+	// (per schemas/seed.schema.json); any explicit other value is rejected.
+	SeedVersion *int `yaml:"seed_version"`
+	// ProtectedResources is accepted as an opaque sequence and ignored in
+	// G-10; its shape and RFC 8707/9728 semantics are deferred to G-11.
+	ProtectedResources []any `yaml:"protected_resources"`
+}
+
+// StrictStringList is a YAML string sequence that rejects implicit scalar
+// coercion: yaml.v3 would otherwise silently turn [123], [true] or [null]
+// into strings.
+type StrictStringList []string
+
+func (s *StrictStringList) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return fmt.Errorf("must be a sequence of strings")
+	}
+	out := make([]string, 0, len(n.Content))
+	for _, item := range n.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+			return fmt.Errorf("sequence items must be strings")
+		}
+		out = append(out, item.Value)
+	}
+	*s = out
+	return nil
 }
 
 // MTLS carries the public CA certificate the mTLS listener trusts for client
@@ -82,6 +109,8 @@ type User struct {
 	Email              *string  `yaml:"email"`
 	Scopes             []string `yaml:"scopes"`
 	AutoApproveClients []string `yaml:"auto_approve_clients"`
+	// ACRLevels is accepted and ignored in G-10 (ACR behavior is G-11).
+	ACRLevels StrictStringList `yaml:"acr_levels"`
 }
 
 var algPattern = regexp.MustCompile(`^(RS|ES|PS|HS)[0-9]{3}$`)
@@ -102,11 +131,14 @@ var validGrantTypes = map[string]bool{
 }
 
 // LoadSeed reads and validates the seed file at path (YAML or JSON). It
-// rejects unknown fields and every violation of the contract schema, and also
-// refuses inputs the schema permits but that cannot be applied unambiguously
-// (duplicate identities, dangling auto-approve references, a confidential
-// client with no credential). It never returns a partial seed.
+// rejects every violation of the contract schema inside recognised sections
+// and refuses inputs the schema permits but that cannot be applied
+// unambiguously (duplicate identities, dangling auto-approve references, a
+// confidential client with no credential). Unknown top-level sections are
+// ignored with a warning (D-SEED-2); recognised sections stay fail-closed. It
+// never returns a partial seed.
 func LoadSeed(path string) (*Seed, error) {
+	// #nosec G304 -- the seed path is operator configuration, not request input.
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("conformance seed: %w", err)
@@ -114,17 +146,41 @@ func LoadSeed(path string) (*Seed, error) {
 	defer f.Close()
 
 	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-	var seed Seed
-	if err := dec.Decode(&seed); err != nil {
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("conformance seed: file is empty")
 		}
 		return nil, fmt.Errorf("conformance seed: %w", err)
 	}
+
+	// Reject a multi-document stream up front, before any pruning, so a second
+	// document never silently loads and a partial seed is never returned. This
+	// must run against the original file decoder: re-encoded bytes are always a
+	// single document.
 	var extra yaml.Node
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		// A malformed second document also lands here (Decode returns a parse
+		// error rather than io.EOF), which is exactly what we want: fail closed.
 		return nil, errors.New("conformance seed: must contain exactly one document")
+	}
+
+	// D-SEED-2: drop unknown top-level sections (warn once, name them) before
+	// strict decoding, so a future v2 field never aborts startup while an
+	// unknown key inside a recognised section still fails closed.
+	dropUnknownTopLevel(&doc)
+
+	// Re-encode the pruned document and strict-decode it so KnownFields applies
+	// to every recognised section's nested keys.
+	raw, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, fmt.Errorf("conformance seed: %w", err)
+	}
+	strict := yaml.NewDecoder(bytes.NewReader(raw))
+	strict.KnownFields(true)
+	var seed Seed
+	if err := strict.Decode(&seed); err != nil {
+		return nil, fmt.Errorf("conformance seed: %w", err)
 	}
 
 	if err := seed.validate(); err != nil {
@@ -134,6 +190,9 @@ func LoadSeed(path string) (*Seed, error) {
 }
 
 func (s *Seed) validate() error {
+	if s.SeedVersion != nil && *s.SeedVersion != 1 {
+		return fmt.Errorf("seed_version %d is not supported (only 1, or absent)", *s.SeedVersion)
+	}
 	u, err := url.Parse(s.Issuer)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("issuer %q must be an absolute http(s) URL", s.Issuer)

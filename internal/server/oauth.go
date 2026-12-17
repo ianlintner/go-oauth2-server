@@ -753,6 +753,7 @@ func (h *oauthHandlers) token(w http.ResponseWriter, r *http.Request) {
 	hd.Set("Content-Type", "application/json")
 	noStore(w)
 	w.WriteHeader(http.StatusOK)
+	// #nosec G117 -- the token endpoint intentionally returns the access token to the authenticated client.
 	_ = json.NewEncoder(w).Encode(tok)
 }
 

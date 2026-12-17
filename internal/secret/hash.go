@@ -72,6 +72,7 @@ func Verify(encoded, secret string) (bool, error) {
 	if err != nil || len(want) == 0 {
 		return false, errors.New("secret: bad key")
 	}
+	// #nosec G115 -- len(want) is a decoded hash byte length, bounded by the encoded hash's size and int range.
 	got := argon2.IDKey([]byte(secret), salt, t, m, uint8(p), uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

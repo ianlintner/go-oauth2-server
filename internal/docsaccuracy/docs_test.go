@@ -98,8 +98,8 @@ func TestConformanceManifestDoesNotMisstateThePin(t *testing.T) {
 			break
 		}
 	}
-	if !strings.HasPrefix(authoritative, "22561c2") {
-		t.Fatalf("conformance-contract.yaml pin = %q, want 22561c2...", authoritative)
+	if !strings.HasPrefix(authoritative, "d033aeb") {
+		t.Fatalf("conformance-contract.yaml pin = %q, want d033aeb...", authoritative)
 	}
 	if !strings.Contains(manifest, authoritative[:7]) {
 		t.Errorf("conformance.yaml must name the authoritative pin %s", authoritative[:7])
@@ -113,9 +113,9 @@ func TestConformanceManifestDoesNotMisstateThePin(t *testing.T) {
 func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 	doc := readRepoFile(t, "docs/sender-constrained.md")
 	requireContains(t, "docs/sender-constrained.md", doc,
-		"Pinned contract: `22561c2`",
+		"Pinned contract: `d033aeb`",
 		"the authoritative pin used by CI",
-		"12 are `stable` at `22561c2`",
+		"12 are `stable` at `d033aeb`",
 		"8 DPoP scenarios:",
 		"4 mTLS scenarios:",
 		"tls-client-auth-dn",
@@ -131,7 +131,7 @@ func TestSenderConstrainedDocsUseAuthoritativeStableScenarios(t *testing.T) {
 func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
 	doc := readRepoFile(t, "docs/oidc-session.md")
 	requireContains(t, "docs/oidc-session.md", doc,
-		"Pinned contract: `22561c2`",
+		"Pinned contract: `d033aeb`",
 		"`auth_time`",
 		"`max_age`",
 		"`prompt`",
@@ -159,13 +159,16 @@ func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 		"post-login-redirect-validated",
 		"callback-success-with-mock-idp",
 		"ready-503-when-storage-unhealthy",
-		"22561c277a833b97d0e459e6e7c6ab13ce8ce0c0",
+		"d033aeb5e9c000a143511317d9306d419a8252a3",
 	)
 
 	runner := readRepoFile(t, "scripts/conformance-run.sh")
 	requireContains(t, "scripts/conformance-run.sh", runner,
 		`cp -R "$contract_dir/scenarios/." "$work/scenarios/"`,
 		"Operations runs the full contract operations/ tree",
+		"CONFORMANCE_REPORT_PATH requires a single profile",
+		"CONFORMANCE_REPORT_PATH and OAUTH2_CONFORMANCE_LOGOUT_REPORT_DIR are mutually exclusive",
+		`--report "$CONFORMANCE_REPORT_PATH"`,
 	)
 	requireNotContains(t, "scripts/conformance-run.sh", runner,
 		"operations-ratchet.txt", "ratcheted", "Ratchet:",

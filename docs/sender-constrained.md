@@ -175,7 +175,7 @@ Decisions (approved by the owner 2026-11-20):
    unset. An older build ignores the columns and cannot authenticate a
    `tls_client_auth` client (fail-closed).
 
-Conformance status: the authoritative pin (`22561c2`) implements `mtls-request`
+Conformance status: the authoritative pin (`d033aeb`) implements `mtls-request`
 and `x5t-s256`, and the seed schema accepts the `mtls` fields. All four
 `sender-constrained.mtls.*` fixtures are `stable` at that pin —
 `cnf-x5t`, `discovery-cert-bound`, `resource-cert-must-match` and
@@ -231,10 +231,10 @@ silently removes the binding for that family. So:
 
 ## Conformance status
 
-Pinned contract: `22561c2` ([`conformance-contract.yaml`](../conformance-contract.yaml),
+Pinned contract: `d033aeb` ([`conformance-contract.yaml`](../conformance-contract.yaml),
 the authoritative pin used by CI); [`conformance.yaml`](../conformance.yaml) still
-records the same `22561c2` pin for the manifest's claimed profiles. Of the 35
-`sender-constrained` scenarios, 12 are `stable` at `22561c2` (7 were stable when
+records the same `d033aeb` pin for the manifest's claimed profiles. Of the 35
+`sender-constrained` scenarios, 12 are `stable` at `d033aeb` (7 were stable when
 this slice landed). All 12 are exercised by `scripts/conformance-run.sh`, which
 CI runs with `OAUTH2_CONFORMANCE_MTLS_FIXTURES=1`; all pass, so none is deferred:
 

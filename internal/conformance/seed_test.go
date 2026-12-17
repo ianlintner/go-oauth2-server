@@ -58,6 +58,185 @@ func TestLoadParsesContractExample(t *testing.T) {
 	}
 }
 
+// Seed v1 fields are additive: absent seed_version defaults to 1, and v1's
+// protected_resources / users[].acr_levels are accepted and ignored until G-11.
+// Genuinely unknown keys must still fail closed under KnownFields(true).
+func TestSeedV1ForwardCompatibility(t *testing.T) {
+	const base = `issuer: http://localhost:8080
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+users:
+  - username: u
+    password: p
+`
+	for name, body := range map[string]string{
+		"absent seed_version": base,
+		"explicit v1":         "seed_version: 1\n" + base,
+		"acr_levels":          base + "    acr_levels: [urn:example:loa:2]\n",
+		"protected_resources": base + "protected_resources:\n  - https://resource.example\n  - {identifier: urn:example:api}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := conformance.LoadSeed(writeSeed(t, body)); err != nil {
+				t.Fatalf("LoadSeed: %v", err)
+			}
+		})
+	}
+}
+
+func TestSeedVersionRejectsUnsupportedValues(t *testing.T) {
+	const base = `clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+users:
+  - username: u
+    password: p
+`
+	for _, value := range []string{"0", "-1", "2"} {
+		t.Run(value, func(t *testing.T) {
+			body := "issuer: http://localhost:8080\nseed_version: " + value + "\n" + base
+			_, err := conformance.LoadSeed(writeSeed(t, body))
+			if err == nil || !strings.Contains(err.Error(), "seed_version") {
+				t.Fatalf("err = %v, want an error naming seed_version", err)
+			}
+		})
+	}
+}
+
+func TestSeedV1FieldsFailClosedOnWrongShape(t *testing.T) {
+	const base = `issuer: http://localhost:8080
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+users:
+  - username: u
+    password: p
+`
+	for name, extra := range map[string]string{
+		"protected resources scalar": "protected_resources: https://resource.example\n",
+		"protected resources map":    "protected_resources: {identifier: urn:example:api}\n",
+		"acr levels scalar":          "    acr_levels: urn:example:loa:2\n",
+		"acr levels map":             "    acr_levels: {level: 2}\n",
+		"acr levels number item":     "    acr_levels: [123]\n",
+		"acr levels bool item":       "    acr_levels: [true]\n",
+		"acr levels null item":       "    acr_levels: [null]\n",
+		"unknown user key":           "    acr_values: urn:example:loa:2\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := base
+			if strings.HasPrefix(extra, "    ") {
+				body += extra
+			} else {
+				body = "issuer: http://localhost:8080\n" + extra + strings.TrimPrefix(base, "issuer: http://localhost:8080\n")
+			}
+			if _, err := conformance.LoadSeed(writeSeed(t, body)); err == nil {
+				t.Fatal("LoadSeed accepted an invalid seed")
+			}
+		})
+	}
+}
+
+// D-SEED-2: unknown *top-level* seed sections are ignored with a single
+// warning naming them, and must not fail startup; recognised sections stay
+// fail-closed, so an unknown key nested inside them still aborts.
+func TestSeedIgnoresUnknownTopLevelSections(t *testing.T) {
+	var warnings []string
+	var warnCalls int
+	orig := conformance.WarnFunc()
+	conformance.SetWarnFunc(func(msg string, args ...any) {
+		warnCalls++
+		for _, a := range args {
+			if v, ok := a.(string); ok && (strings.Contains(v, "alg-agility") || strings.Contains(v, "future_v2")) {
+				warnings = append(warnings, v)
+			}
+		}
+	})
+	defer func() { conformance.SetWarnFunc(orig) }()
+
+	body := `issuer: http://localhost:8080
+alg-agility: {key_rotation: true}
+future_v2: 1
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+users:
+  - username: u
+    password: p
+`
+	seed, err := conformance.LoadSeed(writeSeed(t, body))
+	if err != nil {
+		t.Fatalf("LoadSeed should ignore unknown top-level sections: %v", err)
+	}
+	if len(seed.Clients) != 1 || len(seed.Users) != 1 {
+		t.Fatalf("recognised sections not applied: %+v", seed)
+	}
+	joined := strings.Join(warnings, "|")
+	if !strings.Contains(joined, "alg-agility") || !strings.Contains(joined, "future_v2") {
+		t.Fatalf("warning did not name both ignored sections: %v", warnings)
+	}
+	// D-SEED-2 requires exactly ONE warning naming the ignored sections, not one
+	// per section.
+	if warnCalls != 1 {
+		t.Fatalf("warning fired %d times, want exactly once", warnCalls)
+	}
+
+	// Positive control: an unknown key *inside* a recognised section still
+	// fails closed, unaffected by the top-level relaxation.
+	bad := `issuer: http://localhost:8080
+clients:
+  - client_id: c
+    public: true
+    token_endpoint_auth_method: none
+    redirect_uris: [https://c/cb]
+    bogus: 1
+users:
+  - username: u
+    password: p
+`
+	if _, err := conformance.LoadSeed(writeSeed(t, bad)); err == nil {
+		t.Fatal("unknown nested key was not rejected")
+	}
+}
+
+// When the pinned contract is checked out at .contract (as CI does), its real
+// examples/seed.yaml must load: this is the seed the harness copies verbatim.
+func TestLoadSeedFromPinnedContract(t *testing.T) {
+	path := filepath.Join(repoRootForSeedTest(t), ".contract", "examples", "seed.yaml")
+	if _, err := os.Stat(path); err != nil {
+		t.Skipf("pinned contract not checked out: %v", err)
+	}
+	seed, err := conformance.LoadSeed(path)
+	if err != nil {
+		t.Fatalf("pinned examples/seed.yaml: %v", err)
+	}
+	if seed.SeedVersion == nil || *seed.SeedVersion != 1 {
+		t.Fatalf("seed_version = %v, want 1", seed.SeedVersion)
+	}
+	if len(seed.ProtectedResources) == 0 {
+		t.Fatal("pinned seed's protected_resources were not parsed")
+	}
+	if len(seed.Users) == 0 || len(seed.Users[0].ACRLevels) == 0 {
+		t.Fatal("pinned seed's users[].acr_levels were not parsed")
+	}
+}
+
+func repoRootForSeedTest(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "..", "..")
+}
+
 func TestLoadSeedAcceptsJSON(t *testing.T) {
 	body := `{"issuer":"http://localhost:8080","clients":[{"client_id":"c","redirect_uris":["https://c/cb"],"client_secret":"s","token_endpoint_auth_method":"client_secret_post"}],"users":[{"username":"u","password":"p"}]}`
 	if _, err := conformance.LoadSeed(writeSeed(t, body)); err != nil {
@@ -77,7 +256,6 @@ func TestLoadSeedRejectsSchemaViolations(t *testing.T) {
 		"empty clients":         okIssuer + "clients: []\n" + okUsers,
 		"missing users":         okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\n",
 		"empty users":           okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\nusers: []\n",
-		"unknown top key":       okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb]}\n" + okUsers + "extra: 1\n",
 		"unknown client key":    okIssuer + "clients:\n  - {client_id: c, redirect_uris: [https://c/cb], bogus: 1}\n" + okUsers,
 		"empty client id":       okIssuer + "clients:\n  - {client_id: '', redirect_uris: [https://c/cb]}\n" + okUsers,
 		"no redirect uris":      okIssuer + "clients:\n  - {client_id: c, redirect_uris: []}\n" + okUsers,
@@ -102,6 +280,30 @@ func TestLoadSeedRejectsSchemaViolations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := conformance.LoadSeed(writeSeed(t, body)); err == nil {
 				t.Fatal("LoadSeed accepted an invalid seed")
+			}
+		})
+	}
+}
+
+func TestLoadSeedRejectsMultiDocument(t *testing.T) {
+	valid := `issuer: http://localhost:8080
+clients:
+  - {client_id: c, public: true, token_endpoint_auth_method: none, redirect_uris: [https://c/cb]}
+users:
+  - {username: u, password: p}
+`
+	for name, suffix := range map[string]string{
+		"second document":  "\n---\nissuer: http://evil.example\n",
+		"malformed second": "\n---\n[1,2\n",
+		"empty second":      "\n---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := conformance.LoadSeed(writeSeed(t, valid+suffix))
+			if err == nil {
+				t.Fatal("LoadSeed accepted a multi-document seed")
+			}
+			if !strings.Contains(err.Error(), "exactly one document") {
+				t.Fatalf("err = %v, want exactly-one-document message", err)
 			}
 		})
 	}

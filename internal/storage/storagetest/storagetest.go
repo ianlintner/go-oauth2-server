@@ -267,6 +267,7 @@ func equalStrings(a, b []string) bool {
 		return false
 	}
 	for i := range a {
+		// #nosec G602 -- len(a) == len(b) is checked above.
 		if a[i] != b[i] {
 			return false
 		}

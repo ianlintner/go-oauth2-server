@@ -7,7 +7,7 @@ the prose companion to the `oidc-basic` conformance profile claimed in
 `conformance.yaml` (see the README's "Conformance contract" section and, for
 the measured results at the pinned contract, the closing PR for epic G-OIDC).
 
-Pinned contract: `22561c2` (same authoritative commit as `conformance.yaml`
+Pinned contract: `d033aeb` (same authoritative commit as `conformance.yaml`
 and `conformance-contract.yaml`).
 
 ## `auth_time`
@@ -116,7 +116,7 @@ Not supported yet. The contract defines `acr` and `acr_values` only in the
 not executable step-up scenarios — and no `oidc-basic` scenario or requirement
 uses them. They are owned by epic G-11 (step-up challenge), not this epic.
 
-## Measured `oidc-basic` results at pin `22561c2`
+## Measured `oidc-basic` results at pin `d033aeb`
 
 The `oidc-basic` profile has 17 scenarios filed under `scenarios/oidc-basic/`
 (11 stable, 6 draft), and the runner additionally selects two more stable
