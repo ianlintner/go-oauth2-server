@@ -275,6 +275,34 @@ type AuthRequest struct {
 	// the authorize endpoint can honour prompt=none (login_required) on a
 	// pushed request without showing an interactive login.
 	Prompt string
+	// ResponseMode is the validated RFC 9207 response_mode: "query" (the
+	// default), "fragment" or "form_post". It determines how the
+	// authorization response (and its redirectable errors) is delivered.
+	ResponseMode string
+}
+
+// Response modes (RFC 9207 §3.1 / OIDC Core §3.3.2.1.1). This server
+// implements only the closed set below; any other value is refused with
+// invalid_request, never redirected.
+const (
+	ResponseModeQuery    = "query"
+	ResponseModeFragment = "fragment"
+	ResponseModeFormPost = "form_post"
+)
+
+// ParseResponseMode validates and normalizes an RFC 9207 response_mode value.
+// "" and "query" normalize to "query"; "fragment" and "form_post" pass
+// through verbatim; any other value returns oauth.InvalidRequest("unsupported
+// response_mode"). The returned mode is never empty on success.
+func ParseResponseMode(raw string) (string, error) {
+	switch raw {
+	case "", ResponseModeQuery:
+		return ResponseModeQuery, nil
+	case ResponseModeFragment, ResponseModeFormPost:
+		return raw, nil
+	default:
+		return "", oauth.InvalidRequest("unsupported response_mode")
+	}
 }
 
 // TokenResponse is a successful token response (RFC 6749 §5.1).
@@ -396,10 +424,15 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	if err != nil {
 		return AuthRequest{}, err
 	}
+	mode, err := ParseResponseMode(p.Get("response_mode"))
+	if err != nil {
+		return AuthRequest{}, err
+	}
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
 		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: prompt,
+		ResponseMode: mode,
 	}, nil
 }
 

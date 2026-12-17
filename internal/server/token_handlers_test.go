@@ -190,6 +190,39 @@ func TestJWKSPublishesTheSigningKey(t *testing.T) {
 	if k.Kty != "RSA" || k.Kid == "" || k.Alg != "RS256" || k.Use != "sig" {
 		t.Fatalf("key = %+v", k)
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Fatalf("Cache-Control = %q, want public, max-age=300", cc)
+	}
+}
+
+// The public JWKS carries a cacheable directive; every other OAuth endpoint
+// (token, authorize, discovery, introspect) and error response must not be
+// cached.
+func TestJWKSCacheControlWhileOtherEndpointsAreNoStore(t *testing.T) {
+	e := newTokenEnv(t)
+	if rec := e.get("/.well-known/jwks.json"); rec.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("jwks Cache-Control = %q", rec.Header().Get("Cache-Control"))
+	}
+	noStore := func(name string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("%s Cache-Control = %q, want no-store", name, cc)
+		}
+	}
+	// /oauth/token (success)
+	at := e.issueAccessToken(t, "client-a", "user-1")
+	rec := e.postForm("/oauth/token", "grant_type=client_credentials&scope=read", basic("client-a", "test-only-secret"))
+	noStore("token", rec)
+	// /oauth/authorize (redirect to login for an anonymous browser)
+	rec = e.get("/oauth/authorize?" + authQuery("client-a", callback, nil))
+	noStore("authorize", rec)
+	// discovery documents
+	noStore("openid-configuration", e.get("/.well-known/openid-configuration"))
+	noStore("oauth-authorization-server", e.get("/.well-known/oauth-authorization-server"))
+	// /oauth/introspect (success)
+	noStore("introspect", e.postForm("/oauth/introspect", "token="+at.Value, basic("client-a", "test-only-secret")))
+	// an error response (invalid client token grant)
+	noStore("token-error", e.postForm("/oauth/token", "grant_type=client_credentials", basic("client-a", "wrong")))
 }
 
 // ---- POST /oauth/introspect ----

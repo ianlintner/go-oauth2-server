@@ -151,6 +151,15 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 
 	m := make(map[string]string, len(claims))
 	for name, v := range claims {
+		// response_mode is a closed-set string (RFC 9207): a non-string claim
+		// (number, bool, null, array or object) is refused before any
+		// stringification branch below could silently coerce it. This must
+		// happen before ParseResponseMode is ever reached.
+		if name == "response_mode" {
+			if _, ok := v.(string); !ok {
+				return oauth.Params{}, bad("request object claim response_mode must be a string")
+			}
+		}
 		switch val := v.(type) {
 		case string:
 			m[name] = val
@@ -175,7 +184,7 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 			// prompt would otherwise vanish and be treated as absent); any
 			// other unrecognized parameter is ignored (RFC 6749 §3.1: unknown
 			// parameters MUST be ignored), not treated as an error.
-			if name == "max_age" || name == "prompt" {
+			if name == "max_age" || name == "prompt" || name == "response_mode" {
 				return oauth.Params{}, bad("request object claim " + name + " is not a string")
 			}
 		}

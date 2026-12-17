@@ -150,6 +150,10 @@ func (h *oauthHandlers) jwks(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	// RFC 7517 §5: the public JWKS is not secret and carries a fixed cache
+	// directive so clients cache it briefly (300s) instead of refetching on
+	// every token verification.
+	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
 	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- raw is generated JWKS JSON, not user content.
 	_, _ = w.Write(raw)

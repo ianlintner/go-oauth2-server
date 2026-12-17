@@ -80,6 +80,7 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 		Prompt:               req.Prompt,
 		MaxAge:               req.MaxAge,
 		HasMaxAge:            req.HasMaxAge,
+		ResponseMode:         req.ResponseMode,
 		ExpiresAt:            s.clock.Now().Add(DefaultPushedRequestTTL),
 	}
 	if err := s.store.PushedRequests().Create(ctx, rec); err != nil {
@@ -124,6 +125,7 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
 		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
+		ResponseMode: rec.ResponseMode,
 	}, nil
 }
 
@@ -183,5 +185,6 @@ func (s *Service) RedeemPushed(ctx context.Context, clientID, requestURI string)
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
 		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
+		ResponseMode: rec.ResponseMode,
 	}, nil
 }

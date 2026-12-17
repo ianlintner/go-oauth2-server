@@ -249,7 +249,10 @@ type PushedRequest struct {
 	// HasMaxAge distinguishes an absent max_age from max_age=0 (re-authenticate
 	// now), both of which leave MaxAge zero.
 	HasMaxAge bool
-	ExpiresAt time.Time
+	// ResponseMode is the validated RFC 9207 response_mode carried by the
+	// pushed request ("query", "fragment" or "form_post").
+	ResponseMode string
+	ExpiresAt    time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of
