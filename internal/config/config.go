@@ -115,6 +115,12 @@ type Config struct {
 	// always-supported "openid" (OAUTH2_AUTHORIZATION_DETAILS_TYPES, space- or
 	// comma-separated). Empty by default.
 	AuthorizationDetailsTypes []string
+	// ACRValuesSupported is the optional ACR value set
+	// (OAUTH2_ACR_VALUES_SUPPORTED, comma- or space-separated). Parsed and
+	// validated here as preparation; publication in discovery is owned by a
+	// later slice. When unset in conformance mode the seeded users'
+	// acr_levels union is used instead.
+	ACRValuesSupported []string
 	// RequireSignedRequestObject is the server-wide RFC 9101 §10.5 policy
 	// (OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT, default false).
 	RequireSignedRequestObject bool
@@ -322,6 +328,22 @@ func Load(getenv func(string) string) (Config, error) {
 
 	// RFC 9396 types and RFC 9101 policy.
 	cfg.AuthorizationDetailsTypes = strings.FieldsFunc(get("OAUTH2_AUTHORIZATION_DETAILS_TYPES"), func(r rune) bool { return r == ',' || r == ' ' })
+	if raw := get("OAUTH2_ACR_VALUES_SUPPORTED"); raw != "" {
+		seen := make(map[string]bool)
+		for _, token := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' }) {
+			if seen[token] {
+				continue
+			}
+			seen[token] = true
+			cfg.ACRValuesSupported = append(cfg.ACRValuesSupported, token)
+		}
+		// FieldsFunc collapses delimiters, so detect an empty token explicitly
+		// (a trailing comma, or ",,") and fail closed instead of ignoring it.
+		if len(cfg.ACRValuesSupported) == 0 || strings.Contains(raw, ",,") ||
+			strings.HasPrefix(raw, ",") || strings.HasSuffix(raw, ",") {
+			fail("OAUTH2_ACR_VALUES_SUPPORTED must not contain empty tokens")
+		}
+	}
 	if cfg.RequireSignedRequestObject, err = boolEnv(get("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT"), false); err != nil {
 		fail("OAUTH2_REQUIRE_SIGNED_REQUEST_OBJECT %v", err)
 	}

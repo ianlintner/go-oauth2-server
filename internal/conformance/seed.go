@@ -38,9 +38,42 @@ type Seed struct {
 	// SeedVersion is the additive Seed v1 version marker. Absent means 1
 	// (per schemas/seed.schema.json); any explicit other value is rejected.
 	SeedVersion *int `yaml:"seed_version"`
-	// ProtectedResources is accepted as an opaque sequence and ignored in
-	// G-10; its shape and RFC 8707/9728 semantics are deferred to G-11.
-	ProtectedResources []any `yaml:"protected_resources"`
+	// ProtectedResources is the strictly validated SUT interface v2
+	// protected-resource registry (contract §2b, RFC 9728 §3.1). Entries are
+	// kept for the RFC 9728 metadata handlers and the later allowed_clients
+	// check; no global resource rejection is applied here.
+	ProtectedResources []ProtectedResource `yaml:"protected_resources"`
+}
+
+// ProtectedResource is one seeded RFC 9728 protected resource. Resource is
+// an absolute http(s) URI with a non-empty path and no query or fragment; its
+// path is the exact RFC 9728 §3.1 path-insertion key.
+type ProtectedResource struct {
+	Resource       string           `yaml:"resource"`
+	Scopes         StrictStringList `yaml:"scopes"`
+	AllowedClients StrictStringList `yaml:"allowed_clients"`
+}
+
+// protectedResourcePattern matches the seed schema's resource pattern: an
+// absolute HTTP(S) URI with authority, a non-root, non-empty path and neither
+// query nor fragment.
+var protectedResourcePattern = regexp.MustCompile(`^https?://[^/?#\s]+/[^/?#\s][^#\s]*$`)
+
+// acrValuesSupported returns the deduplicated, first-seen-order union of
+// users[].acr_levels. It is wiring only: discovery publication belongs to a
+// later slice.
+func (s *Seed) ACRValuesSupported() []string {
+	out := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, u := range s.Users {
+		for _, acr := range u.ACRLevels {
+			if !seen[acr] {
+				seen[acr] = true
+				out = append(out, acr)
+			}
+		}
+	}
+	return out
 }
 
 // StrictStringList is a YAML string sequence that rejects implicit scalar
@@ -256,6 +289,51 @@ func (s *Seed) validate() error {
 				return fmt.Errorf("users[%d].auto_approve_clients names unknown client %q", i, id)
 			}
 		}
+		for _, acr := range usr.ACRLevels {
+			if acr == "" {
+				return fmt.Errorf("users[%d].acr_levels must not contain an empty value", i)
+			}
+		}
+	}
+
+	// RFC 9728 §3.1: the path-insertion key must be unambiguous. Refuse both
+	// duplicate resource URIs and two entries sharing a normalized path, so a
+	// lookup can never silently overwrite one or fall back to the root.
+	resources := make(map[string]bool, len(s.ProtectedResources))
+	paths := make(map[string]string, len(s.ProtectedResources))
+	for i, pr := range s.ProtectedResources {
+		if !protectedResourcePattern.MatchString(pr.Resource) {
+			return fmt.Errorf("protected_resources[%d].resource %q must be an absolute http(s) URI with a non-root path, no query and no fragment", i, pr.Resource)
+		}
+		if len(pr.Scopes) == 0 {
+			return fmt.Errorf("protected_resources[%d].scopes must not be empty", i)
+		}
+		for _, scope := range pr.Scopes {
+			if scope == "" {
+				return fmt.Errorf("protected_resources[%d].scopes must not contain an empty scope", i)
+			}
+		}
+		if len(pr.AllowedClients) == 0 {
+			return fmt.Errorf("protected_resources[%d].allowed_clients must not be empty", i)
+		}
+		for _, id := range pr.AllowedClients {
+			if id == "" {
+				return fmt.Errorf("protected_resources[%d].allowed_clients must not contain an empty client id", i)
+			}
+		}
+		if resources[pr.Resource] {
+			return fmt.Errorf("protected_resources[%d]: duplicate resource %q", i, pr.Resource)
+		}
+		resources[pr.Resource] = true
+		u, err := url.Parse(pr.Resource)
+		if err != nil {
+			return fmt.Errorf("protected_resources[%d].resource: %w", i, err)
+		}
+		path := strings.TrimPrefix(u.Path, "/")
+		if prev, ok := paths[path]; ok {
+			return fmt.Errorf("protected_resources[%d]: ambiguous path insertion key %q shared by %q and %q", i, path, prev, pr.Resource)
+		}
+		paths[path] = pr.Resource
 	}
 	return nil
 }

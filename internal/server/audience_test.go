@@ -113,7 +113,7 @@ func TestUserInfoAcceptsATokenForTheIssuer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := e.get("/oauth/userinfo", bearerAuth(other.Value))
-	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token", resource_metadata="`+strings.TrimRight(issuer, "/")+`/.well-known/oauth-protected-resource"` {
 		t.Fatalf("%d %q", rec.Code, rec.Header().Get("WWW-Authenticate"))
 	}
 }

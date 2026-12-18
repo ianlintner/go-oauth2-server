@@ -13,6 +13,23 @@ import (
 
 // ---- GET /oauth/userinfo ----
 
+// resourceMetadata is the RFC 9728 §5.1 challenge parameter value: the URL of
+// this server's own protected resource metadata document.
+func (h *oauthHandlers) resourceMetadata() string {
+	return issuerMetadataURL(h.issuer)
+}
+
+// bearerChallenge builds the RFC 6750 §3 Bearer challenge with the RFC 9728
+// §5.1 resource_metadata parameter. Missing credentials omit error; every
+// other failure is invalid_token.
+func (h *oauthHandlers) bearerChallenge(code string) string {
+	params := `resource_metadata="` + h.resourceMetadata() + `"`
+	if code != "" {
+		return `Bearer error="` + code + `", ` + params
+	}
+	return `Bearer ` + params
+}
+
 // userinfo is the profile's protected resource (RFC 6750 §2). It accepts a
 // bearer access token presented in the Authorization header and returns the
 // subject it identifies. The RFC 6750 challenge it emits on failure is
@@ -36,7 +53,7 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		// No credentials: a bare Bearer challenge with no error attribute
 		// (RFC 6750 §3) and an invalid_request body (RFC 6750 §3.1).
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.Header().Set("WWW-Authenticate", h.bearerChallenge(""))
 		writeBearerError(w, http.StatusUnauthorized, "invalid_request")
 		return
 	}
@@ -47,7 +64,7 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 		if dpopScheme {
 			dpopChallenge(w, "invalid_token")
 		} else {
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.Header().Set("WWW-Authenticate", h.bearerChallenge("invalid_token"))
 		}
 		writeBearerError(w, http.StatusUnauthorized, "invalid_token")
 		return
@@ -59,7 +76,7 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 		if dpopScheme {
 			dpopChallenge(w, "invalid_token")
 		} else {
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.Header().Set("WWW-Authenticate", h.bearerChallenge("invalid_token"))
 		}
 		writeBearerError(w, http.StatusUnauthorized, "invalid_token")
 		return
@@ -77,7 +94,7 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 			if dpopScheme {
 				dpopChallenge(w, "invalid_token")
 			} else {
-				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				w.Header().Set("WWW-Authenticate", h.bearerChallenge("invalid_token"))
 			}
 			writeBearerError(w, http.StatusUnauthorized, "invalid_token")
 			return
@@ -115,7 +132,7 @@ func (h *oauthHandlers) userinfo(w http.ResponseWriter, r *http.Request) {
 		if dpopScheme {
 			dpopChallenge(w, "invalid_token")
 		} else {
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.Header().Set("WWW-Authenticate", h.bearerChallenge("invalid_token"))
 		}
 		writeBearerError(w, http.StatusUnauthorized, "invalid_token")
 		return

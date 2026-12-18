@@ -123,6 +123,8 @@ func Run(ctx context.Context, opts Options) error {
 
 	var seedClientCA []byte
 	var conformanceDetail *health.ConformanceDetail
+	var protectedResources []conformance.ProtectedResource
+	acrValuesSupported := cfg.ACRValuesSupported
 	if cfg.ConformanceMode {
 		seed, err := conformance.LoadSeed(cfg.ConformanceSeed)
 		if err != nil {
@@ -137,6 +139,13 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		if seed.MTLS != nil {
 			seedClientCA = []byte(seed.MTLS.ClientCA)
+		}
+		// RFC 9728 entries and the seeded ACR union are handed to server.New
+		// here. Explicit config wins over the seed union; neither value is
+		// published in discovery by this slice.
+		protectedResources = seed.ProtectedResources
+		if len(cfg.ACRValuesSupported) == 0 {
+			acrValuesSupported = seed.ACRValuesSupported()
 		}
 		if err := conformance.Apply(ctx, st, rnd, seed); err != nil {
 			closeListener()
@@ -310,6 +319,8 @@ func Run(ctx context.Context, opts Options) error {
 		Clients:                     st.Clients(),
 		LogoutHTTPClient:            logoutHTTPClient,
 		Logger:                      log,
+		ProtectedResources:          protectedResources,
+		ACRValuesSupported:          acrValuesSupported,
 		// DPoP replay state lives in the primary database when storage is
 		// persistent (see replay above); server nonces are stateless.
 		DPoP:               dpop.NewVerifier(dpop.Config{Clock: oauth.SystemClock{}, Replay: replay}),
