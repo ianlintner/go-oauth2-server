@@ -2,7 +2,7 @@ package server
 
 import (
 	"net/http"
-	"net/url"
+	"path"
 	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/conformance"
@@ -30,13 +30,11 @@ func newProtectedResourceHandlers(d Deps) *protectedResourceHandlers {
 	}
 	h.byPath = make(map[string]conformance.ProtectedResource, len(d.ProtectedResources))
 	for _, pr := range d.ProtectedResources {
-		u, err := url.Parse(pr.Resource)
-		if err != nil {
-			h.ambiguousPath = true
-			continue
-		}
-		path := strings.TrimPrefix(u.Path, "/")
-		if path == "" {
+		// Use the exact same canonicalization as seed validation: the mux
+		// decodes/cleans request paths, so a non-canonical resource could
+		// otherwise answer for another resource's identifier.
+		path, canonical := conformance.ProtectedResourcePathKey(pr.Resource)
+		if !canonical {
 			h.ambiguousPath = true
 			continue
 		}
@@ -51,7 +49,7 @@ func newProtectedResourceHandlers(d Deps) *protectedResourceHandlers {
 }
 
 func (h *protectedResourceHandlers) metadata(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
@@ -65,12 +63,16 @@ func (h *protectedResourceHandlers) metadata(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *protectedResourceHandlers) pathMetadata(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
 	key := strings.TrimPrefix(r.PathValue("path"), "/")
-	if key == "" || h.ambiguousPath || h.issuer == "" {
+	// The mux already cleans and decodes URLs, but fail closed on any key
+	// that is not a canonical relative path: no escapes, no dot segments.
+	if key == "" || strings.Contains(key, "%") || key != path.Clean(key) ||
+		key == "." || key == ".." || strings.HasPrefix(key, "../") ||
+		h.ambiguousPath || h.issuer == "" {
 		http.NotFound(w, r)
 		return
 	}

@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -54,10 +55,34 @@ type ProtectedResource struct {
 	AllowedClients StrictStringList `yaml:"allowed_clients"`
 }
 
-// protectedResourcePattern matches the seed schema's resource pattern: an
+// ProtectedResourcePattern matches the seed schema's resource pattern: an
 // absolute HTTP(S) URI with authority, a non-root, non-empty path and neither
 // query nor fragment.
-var protectedResourcePattern = regexp.MustCompile(`^https?://[^/?#\s]+/[^/?#\s][^#\s]*$`)
+var ProtectedResourcePattern = regexp.MustCompile(`^https?://[^/?#\s]+/[^/?#\s][^#\s]*$`)
+
+// ProtectedResourcePathKey derives the RFC 9728 §3.1 path-insertion key from a
+// resource identifier. The mux decodes escapes and cleans dot segments from
+// request paths, so only canonical URL paths round-trip to their identifier.
+// Seed validation and the handlers share this function: both fail closed.
+func ProtectedResourcePathKey(resource string) (string, bool) {
+	if !ProtectedResourcePattern.MatchString(resource) {
+		return "", false
+	}
+	u, err := url.Parse(resource)
+	if err != nil || u.Path == "" || u.Path == "/" {
+		return "", false
+	}
+	// EscapedPath differs from Path when the URL contains percent escapes;
+	// accepting those would alias another resource's lookup key.
+	if u.EscapedPath() != u.Path || u.Path != path.Clean(u.Path) {
+		return "", false
+	}
+	key := strings.TrimPrefix(u.Path, "/")
+	if key == "" || key == "." || key == ".." || strings.HasPrefix(key, "../") {
+		return "", false
+	}
+	return key, true
+}
 
 // acrValuesSupported returns the deduplicated, first-seen-order union of
 // users[].acr_levels. It is wiring only: discovery publication belongs to a
@@ -302,8 +327,9 @@ func (s *Seed) validate() error {
 	resources := make(map[string]bool, len(s.ProtectedResources))
 	paths := make(map[string]string, len(s.ProtectedResources))
 	for i, pr := range s.ProtectedResources {
-		if !protectedResourcePattern.MatchString(pr.Resource) {
-			return fmt.Errorf("protected_resources[%d].resource %q must be an absolute http(s) URI with a non-root path, no query and no fragment", i, pr.Resource)
+		key, canonical := ProtectedResourcePathKey(pr.Resource)
+		if !canonical {
+			return fmt.Errorf("protected_resources[%d].resource %q must be a canonical absolute http(s) URI with a non-root path, no query, no dot segments, no percent escapes and no fragment", i, pr.Resource)
 		}
 		// Contract §2b: both arrays may be empty; only blank items are
 		// invalid (schema items have minLength 1).
@@ -321,15 +347,10 @@ func (s *Seed) validate() error {
 			return fmt.Errorf("protected_resources[%d]: duplicate resource %q", i, pr.Resource)
 		}
 		resources[pr.Resource] = true
-		u, err := url.Parse(pr.Resource)
-		if err != nil {
-			return fmt.Errorf("protected_resources[%d].resource: %w", i, err)
+		if prev, ok := paths[key]; ok {
+			return fmt.Errorf("protected_resources[%d]: ambiguous path insertion key %q shared by %q and %q", i, key, prev, pr.Resource)
 		}
-		path := strings.TrimPrefix(u.Path, "/")
-		if prev, ok := paths[path]; ok {
-			return fmt.Errorf("protected_resources[%d]: ambiguous path insertion key %q shared by %q and %q", i, path, prev, pr.Resource)
-		}
-		paths[path] = pr.Resource
+		paths[key] = pr.Resource
 	}
 	return nil
 }

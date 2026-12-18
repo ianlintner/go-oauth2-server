@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ianlintner/go-oauth2-server/internal/conformance"
+	"github.com/ianlintner/go-oauth2-server/internal/dpop"
+	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
 )
 
@@ -141,6 +145,20 @@ func TestProtectedResourceMetadataUnknownPathNeverFallsBackToRoot(t *testing.T) 
 	}
 }
 
+func TestProtectedResourceMetadataHEADIsAllowed(t *testing.T) {
+	h := server.New(prDeps())
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/resource1",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HEAD %s: status = %d, want 200", path, rec.Code)
+		}
+	}
+}
+
 func TestUserInfoBearerChallengesCarryResourceMetadata(t *testing.T) {
 	e := newTokenEnv(t)
 	want := `Bearer resource_metadata="` + strings.TrimRight(issuer, "/") + `/.well-known/oauth-protected-resource"`
@@ -163,6 +181,70 @@ func TestProtectedResourceMetadataWithEmptySeedArrays(t *testing.T) {
 	d := prDeps()
 	d.ProtectedResources = []conformance.ProtectedResource{{Resource: prResource1}}
 	assertPRFields(t, prGet(t, server.New(d), "/.well-known/oauth-protected-resource/resource1"), prResource1, []string{})
+}
+
+// Seed validation uses the same canonicalization as the handler. A resource
+// whose URL path is not canonical cannot round-trip through the mux, so it
+// must be rejected at load time rather than alias another resource.
+func TestSeedRejectsNonCanonicalResourcePaths(t *testing.T) {
+	const base = `issuer: http://localhost:8080
+clients:
+  - {client_id: c, public: true, token_endpoint_auth_method: none, redirect_uris: [https://c/cb]}
+users:
+  - {username: u, password: p}
+protected_resources:
+`
+	cases := []string{
+		"https://r.example/a/../b",
+		"https://r.example/a%62",
+		"https://r.example/a/../b|https://r.example/b",
+		"https://r.example/a%62|https://r.example/ab",
+	}
+	for _, c := range cases {
+		body := base
+		for _, resource := range strings.Split(c, "|") {
+			body += "  - {resource: " + resource + ", scopes: [read], allowed_clients: [c]}\n"
+		}
+		p := filepath.Join(t.TempDir(), "seed.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conformance.LoadSeed(p); err == nil {
+			t.Fatalf("LoadSeed accepted non-canonical resources %q", c)
+		}
+	}
+}
+
+// Non-canonical resource paths injected directly through Deps must fail
+// closed: the HTTP mux decodes and cleans request paths, so an unclean key
+// could otherwise answer for a different resource's document.
+func TestProtectedResourceMetadataNonCanonicalPathFailsClosed(t *testing.T) {
+	d := prDeps()
+	d.ProtectedResources = []conformance.ProtectedResource{
+		{Resource: "https://r.example/a%62", Scopes: []string{"read"}},
+		{Resource: "https://r.example/x/../y", Scopes: []string{"read"}},
+	}
+	h := server.New(d)
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource/ab",
+		"/.well-known/oauth-protected-resource/y",
+		"/.well-known/oauth-protected-resource/a%62",
+	} {
+		if rec := prGet(t, h, path); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+// A trailing slash on the issuer must not produce a malformed double-slash
+// resource_metadata challenge URL.
+func TestUserInfoResourceMetadataChallengeWithTrailingSlashIssuer(t *testing.T) {
+	e := newTokenEnvDeps(t, func(clk oauth.Clock) dpop.ReplayStore { return dpop.NewMemoryReplayStore(clk, 1000) },
+		func(_ oauth.Clock, d *server.Deps) { d.Issuer += "/" })
+	want := `Bearer resource_metadata="` + issuer + `/.well-known/oauth-protected-resource"`
+	if got := e.get("/oauth/userinfo").Header().Get("WWW-Authenticate"); got != want {
+		t.Fatalf("challenge = %q, want %q", got, want)
+	}
 }
 
 // A router with no configured issuer has no absolute resource identifier to
