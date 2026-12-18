@@ -24,8 +24,8 @@ func TestUserInfoMissingTokenGetsBareBearerChallenge(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d %q, want 401", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
-		t.Fatalf("WWW-Authenticate = %q, want bare %q", got, "Bearer")
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer resource_metadata="`+strings.TrimRight(issuer, "/")+`/.well-known/oauth-protected-resource"` {
+		t.Fatalf("WWW-Authenticate = %q, want bare Bearer with resource_metadata", got)
 	}
 }
 
@@ -35,8 +35,8 @@ func TestUserInfoInvalidTokenGetsErrorChallenge(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d %q, want 401", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
-		t.Fatalf("WWW-Authenticate = %q, want %q", got, `Bearer error="invalid_token"`)
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token", resource_metadata="`+strings.TrimRight(issuer, "/")+`/.well-known/oauth-protected-resource"` {
+		t.Fatalf("WWW-Authenticate = %q, want %q", got, `Bearer error="invalid_token", resource_metadata="`+strings.TrimRight(issuer, "/")+`/.well-known/oauth-protected-resource"`)
 	}
 	if got := jsonBody(t, rec)["error"]; got != "invalid_token" {
 		t.Fatalf("error body = %v, want invalid_token", got)
@@ -71,7 +71,7 @@ func TestUserInfoRejectsRevokedAccessToken(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d %q, want 401", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token", resource_metadata="`+strings.TrimRight(issuer, "/")+`/.well-known/oauth-protected-resource"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
+	"github.com/ianlintner/go-oauth2-server/internal/conformance"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/health"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
@@ -111,6 +112,13 @@ type Deps struct {
 	// Logger receives internal error causes, which are never sent to clients.
 	Logger *slog.Logger
 
+	// ProtectedResources are the strictly validated seeded RFC 9728 entries
+	// (contract §2b). They back path-insertion metadata and are reserved for
+	// Slice 3's allowed_clients check. ACRValuesSupported is parsed wiring for
+	// Slice 4a; it is NOT published in discovery here.
+	ProtectedResources []conformance.ProtectedResource
+	ACRValuesSupported []string
+
 	// RegistrationEnabled mounts RFC 7591 dynamic client registration at
 	// POST /connect/register. It is open registration (no initial access
 	// token) and is therefore refused in production by internal/config.
@@ -156,6 +164,11 @@ func New(d Deps) http.Handler {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		})
 	}
+	// RFC 9728 Protected Resource Metadata: the root document always exists,
+	// path insertion only for strictly validated seeded resources (§3.1).
+	prh := newProtectedResourceHandlers(d)
+	mux.HandleFunc("GET "+protectedResourcePath, prh.metadata)
+	mux.HandleFunc("GET "+protectedResourcePath+"/{path...}", prh.pathMetadata)
 	mux.Handle("GET /healthz", health.NewHandler())
 	mux.Handle("GET /health", health.NewHandler())
 	mux.Handle("GET /ready", health.NewReadyHandler(ping, detail))

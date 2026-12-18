@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -38,9 +39,66 @@ type Seed struct {
 	// SeedVersion is the additive Seed v1 version marker. Absent means 1
 	// (per schemas/seed.schema.json); any explicit other value is rejected.
 	SeedVersion *int `yaml:"seed_version"`
-	// ProtectedResources is accepted as an opaque sequence and ignored in
-	// G-10; its shape and RFC 8707/9728 semantics are deferred to G-11.
-	ProtectedResources []any `yaml:"protected_resources"`
+	// ProtectedResources is the strictly validated SUT interface v2
+	// protected-resource registry (contract §2b, RFC 9728 §3.1). Entries are
+	// kept for the RFC 9728 metadata handlers and the later allowed_clients
+	// check; no global resource rejection is applied here.
+	ProtectedResources []ProtectedResource `yaml:"protected_resources"`
+}
+
+// ProtectedResource is one seeded RFC 9728 protected resource. Resource is
+// an absolute http(s) URI with a non-empty path and no query or fragment; its
+// path is the exact RFC 9728 §3.1 path-insertion key.
+type ProtectedResource struct {
+	Resource       string           `yaml:"resource"`
+	Scopes         StrictStringList `yaml:"scopes"`
+	AllowedClients StrictStringList `yaml:"allowed_clients"`
+}
+
+// ProtectedResourcePattern matches the seed schema's resource pattern: an
+// absolute HTTP(S) URI with authority, a non-root, non-empty path and neither
+// query nor fragment.
+var ProtectedResourcePattern = regexp.MustCompile(`^https?://[^/?#\s]+/[^/?#\s][^#\s]*$`)
+
+// ProtectedResourcePathKey derives the RFC 9728 §3.1 path-insertion key from a
+// resource identifier. The mux decodes escapes and cleans dot segments from
+// request paths, so only canonical URL paths round-trip to their identifier.
+// Seed validation and the handlers share this function: both fail closed.
+func ProtectedResourcePathKey(resource string) (string, bool) {
+	if !ProtectedResourcePattern.MatchString(resource) {
+		return "", false
+	}
+	u, err := url.Parse(resource)
+	if err != nil || u.Path == "" || u.Path == "/" {
+		return "", false
+	}
+	// EscapedPath differs from Path when the URL contains percent escapes;
+	// accepting those would alias another resource's lookup key.
+	if u.EscapedPath() != u.Path || u.Path != path.Clean(u.Path) {
+		return "", false
+	}
+	key := strings.TrimPrefix(u.Path, "/")
+	if key == "" || key == "." || key == ".." || strings.HasPrefix(key, "../") {
+		return "", false
+	}
+	return key, true
+}
+
+// acrValuesSupported returns the deduplicated, first-seen-order union of
+// users[].acr_levels. It is wiring only: discovery publication belongs to a
+// later slice.
+func (s *Seed) ACRValuesSupported() []string {
+	out := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, u := range s.Users {
+		for _, acr := range u.ACRLevels {
+			if !seen[acr] {
+				seen[acr] = true
+				out = append(out, acr)
+			}
+		}
+	}
+	return out
 }
 
 // StrictStringList is a YAML string sequence that rejects implicit scalar
@@ -256,6 +314,43 @@ func (s *Seed) validate() error {
 				return fmt.Errorf("users[%d].auto_approve_clients names unknown client %q", i, id)
 			}
 		}
+		for _, acr := range usr.ACRLevels {
+			if acr == "" {
+				return fmt.Errorf("users[%d].acr_levels must not contain an empty value", i)
+			}
+		}
+	}
+
+	// RFC 9728 §3.1: the path-insertion key must be unambiguous. Refuse both
+	// duplicate resource URIs and two entries sharing a normalized path, so a
+	// lookup can never silently overwrite one or fall back to the root.
+	resources := make(map[string]bool, len(s.ProtectedResources))
+	paths := make(map[string]string, len(s.ProtectedResources))
+	for i, pr := range s.ProtectedResources {
+		key, canonical := ProtectedResourcePathKey(pr.Resource)
+		if !canonical {
+			return fmt.Errorf("protected_resources[%d].resource %q must be a canonical absolute http(s) URI with a non-root path, no query, no dot segments, no percent escapes and no fragment", i, pr.Resource)
+		}
+		// Contract §2b: both arrays may be empty; only blank items are
+		// invalid (schema items have minLength 1).
+		for _, scope := range pr.Scopes {
+			if scope == "" {
+				return fmt.Errorf("protected_resources[%d].scopes must not contain an empty scope", i)
+			}
+		}
+		for _, id := range pr.AllowedClients {
+			if id == "" {
+				return fmt.Errorf("protected_resources[%d].allowed_clients must not contain an empty client id", i)
+			}
+		}
+		if resources[pr.Resource] {
+			return fmt.Errorf("protected_resources[%d]: duplicate resource %q", i, pr.Resource)
+		}
+		resources[pr.Resource] = true
+		if prev, ok := paths[key]; ok {
+			return fmt.Errorf("protected_resources[%d]: ambiguous path insertion key %q shared by %q and %q", i, key, prev, pr.Resource)
+		}
+		paths[key] = pr.Resource
 	}
 	return nil
 }

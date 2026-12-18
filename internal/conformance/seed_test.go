@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -58,9 +59,9 @@ func TestLoadParsesContractExample(t *testing.T) {
 	}
 }
 
-// Seed v1 fields are additive: absent seed_version defaults to 1, and v1's
-// protected_resources / users[].acr_levels are accepted and ignored until G-11.
-// Genuinely unknown keys must still fail closed under KnownFields(true).
+// Seed v1 fields are additive: absent seed_version defaults to 1. ACR levels
+// and structurally valid protected_resources are parsed, not ignored; genuinely
+// unknown keys must still fail closed under KnownFields(true).
 func TestSeedV1ForwardCompatibility(t *testing.T) {
 	const base = `issuer: http://localhost:8080
 clients:
@@ -76,7 +77,7 @@ users:
 		"absent seed_version": base,
 		"explicit v1":         "seed_version: 1\n" + base,
 		"acr_levels":          base + "    acr_levels: [urn:example:loa:2]\n",
-		"protected_resources": base + "protected_resources:\n  - https://resource.example\n  - {identifier: urn:example:api}\n",
+		"protected_resources": base + "protected_resources:\n  - resource: https://resource.example/resource1\n    scopes: [read]\n    allowed_clients: [c]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := conformance.LoadSeed(writeSeed(t, body)); err != nil {
@@ -295,7 +296,7 @@ users:
 	for name, suffix := range map[string]string{
 		"second document":  "\n---\nissuer: http://evil.example\n",
 		"malformed second": "\n---\n[1,2\n",
-		"empty second":      "\n---\n",
+		"empty second":     "\n---\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := conformance.LoadSeed(writeSeed(t, valid+suffix))
@@ -567,5 +568,73 @@ users:
 	}
 	if c.AuthMethod != "client_secret_jwt" || c.ClientSecretJWT != "test-only-hmac-secret" {
 		t.Fatalf("client = %+v", c)
+	}
+}
+
+// RFC 9728 §3.1: only absolute http(s) identifiers with a non-empty path and
+// no query or fragment can carry a path-insertion key. Fail closed on every
+// malformed resource and ambiguous identity at seed load.
+func TestProtectedResourcesStrictValidation(t *testing.T) {
+	const base = `issuer: http://localhost:8080
+clients:
+  - {client_id: c, public: true, token_endpoint_auth_method: none, redirect_uris: [https://c/cb]}
+users:
+  - {username: u, password: p}
+`
+	good := func(entry string) string { return base + "protected_resources:\n" + entry }
+	tests := map[string]string{
+		"valid":           good("  - {resource: https://r.example/resource1, scopes: [read], allowed_clients: [c]}\n"),
+		"empty arrays":    good("  - {resource: https://r.example/resource1, scopes: [], allowed_clients: []}\n"),
+		"fragment":        good("  - {resource: https://r.example/a#f, scopes: [read], allowed_clients: [c]}\n"),
+		"query":           good("  - {resource: https://r.example/a?q=1, scopes: [read], allowed_clients: [c]}\n"),
+		"relative":        good("  - {resource: /a, scopes: [read], allowed_clients: [c]}\n"),
+		"root only":       good("  - {resource: https://r.example/, scopes: [read], allowed_clients: [c]}\n"),
+		"blank scope":     good("  - {resource: https://r.example/a, scopes: [\"\"], allowed_clients: [c]}\n"),
+		"duplicate URI":   good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c]}\n  - {resource: https://r.example/a, scopes: [write], allowed_clients: [c]}\n"),
+		"colliding paths": good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c]}\n  - {resource: https://other.example/a, scopes: [write], allowed_clients: [c]}\n"),
+		"unknown key":     good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c], bogus: 1}\n"),
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			seed, err := conformance.LoadSeed(writeSeed(t, body))
+			if name == "valid" || name == "empty arrays" {
+				if err != nil {
+					t.Fatalf("LoadSeed: %v", err)
+				}
+				pr := seed.ProtectedResources
+				wantScopes := 1
+				if name == "empty arrays" {
+					wantScopes = 0
+				}
+				if len(pr) != 1 || pr[0].Resource != "https://r.example/resource1" ||
+					len(pr[0].Scopes) != wantScopes || len(pr[0].AllowedClients) != wantScopes {
+					t.Fatalf("parsed = %+v", pr)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("LoadSeed accepted an invalid seed")
+			}
+		})
+	}
+}
+
+// ACR values are deduplicated in first-seen order across users, for Slice 4a
+// to publish later; loading them must not leak into discovery yet.
+func TestSeedACRValuesUnion(t *testing.T) {
+	body := `issuer: http://localhost:8080
+clients:
+  - {client_id: c, public: true, token_endpoint_auth_method: none, redirect_uris: [https://c/cb]}
+users:
+  - {username: u, password: p, acr_levels: [urn:a, urn:b, urn:a]}
+  - {username: v, password: p, acr_levels: [urn:b, urn:c]}
+`
+	seed, err := conformance.LoadSeed(writeSeed(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"urn:a", "urn:b", "urn:c"}
+	if got := seed.ACRValuesSupported(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ACRValuesSupported = %v, want %v", got, want)
 	}
 }
