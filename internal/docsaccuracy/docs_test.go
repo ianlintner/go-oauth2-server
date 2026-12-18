@@ -165,7 +165,7 @@ func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
 func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations]",
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
 		"deviations: []",
 		"All 15 stable",
 		"9 persistence/* drafts",
@@ -199,6 +199,37 @@ func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	)
 	requireNotContains(t, "docs/operations-postgres-observability.md", observability,
 		"no stable `operations` profile", "does not claim that profile",
+	)
+}
+
+func TestHardeningClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
+	manifest := readRepoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
+		"42 executed", "22 `stable`", "36/42", "22/22", "18/18", "6 deferred",
+		"10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"kid-unique-across-rotation", "old-key-published-during-grace", "new-tokens-use-new-kid",
+		"old-key-retired-after-grace",
+		"hardening.key-strength."+"rsa-3072-default", "refresh-and-id-token-not-bearer",
+	)
+
+	doc := readRepoFile(t, "docs/hardening.md")
+	requireContains(t, "docs/hardening.md", doc,
+		"Pinned contract: `d033aeb`", "claimed", "42 executed", "22 stable",
+		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"kid-unique-across-rotation", "new-tokens-use-new-kid",
+		"old-key-published-during-grace", "old-key-retired-after-grace",
+		"CONFORMANCE_PROFILE=hardening", "CONFORMANCE_REPORT_PATH",
+		"jq -e", "go test -race",
+	)
+
+	readme := readRepoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening",
+		"docs/hardening.md", "22 stable", "10/18", "V-10",
 	)
 }
 

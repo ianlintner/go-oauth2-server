@@ -97,6 +97,35 @@ func TestReadmeListsMountedRoutes(t *testing.T) {
 	requireContains(t, "README.md", readme, "/conformance/storage-fault")
 }
 
+// TestHardeningClaimIsConsistentAcrossDocs ties the claimed hardening profile
+// to the measured live run and the honest contract MUST-stable denominator.
+func TestHardeningClaimIsConsistentAcrossDocs(t *testing.T) {
+	manifest := repoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
+		"42 executed", "22 `stable`", "38 files", "4 cross-directory",
+		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+	)
+	requireNotContains(t, "conformance.yaml", manifest, "39/42", "claims 100%")
+
+	doc := repoFile(t, "docs/hardening.md")
+	requireContains(t, "docs/hardening.md", doc,
+		"Pinned contract: `d033aeb`", "claimed", "42 executed", "22 stable",
+		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"CONFORMANCE_PROFILE=hardening", "jq -e",
+	)
+	requireNotContains(t, "docs/hardening.md", doc, "39/42", "3 intentionally deferred")
+
+	readme := repoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"operations and hardening", "docs/hardening.md", "22 stable", "10/18", "V-10",
+	)
+	requireNotContains(t, "README.md", readme, "39/42")
+}
+
 // TestConformancePinClaimsMatchSources verifies that neither conformance.yaml
 // nor docs/sender-constrained.md misreports which contract pin CI uses.
 func TestConformancePinClaimsMatchSources(t *testing.T) {
