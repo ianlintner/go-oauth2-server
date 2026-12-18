@@ -51,11 +51,16 @@ CONFORMANCE_PROFILE=hardening CONFORMANCE_REPORT_PATH="$TMPDIR/hardening-report.
   scripts/conformance-run.sh .contract
 ```
 
-At this pin the Go run measured **36/42 passed, 0 failed, 6 deferred**, including
-**22/22 stable** passes. The runner verdict is `pass`, but the stricter CI check
-requires all four rotation drafts plus `rsa-3072-default`. The target is **39/42**.
-`new-tokens-use-new-kid` and `rsa-3072-default` pass. Three draft assertions
-prevent the target at this pin:
+At this pin the runner returned `pass`: **36/42 passed, 0 failed, 6 deferred**.
+All **22/22 stable** scenarios passed. Passing scenarios cover **18/18 MUST/MUST NOT**
+requirements, but only 10/18 have a stable scenario at this pin. CI requires
+all stable results to pass, no failures, and explicit passes for
+`hardening.key-strength.rsa-3072-default` and `hardening.jwks.new-tokens-use-new-kid`.
+
+The Go HTTP test `TestRotationPublishesPreviousKeyOnlyDuringGrace` checks
+that the key IDs differ, both public keys appear during grace, and only the
+new one remains at expiry. This does not count as a runner pass for the three
+JWKS drafts deferred due to upstream fixture errors (`C-V1-PROMOTE-C`):
 
 - `kid-unique-across-rotation` combines two matchers in one object. The runner
   treats it as a literal object, but §7.14 requires a string `new_kid`.

@@ -1,6 +1,9 @@
 package server_test
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
+	"github.com/ianlintner/go-oauth2-server/internal/jwt"
+	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/server"
+	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
 
 const (
@@ -135,6 +143,55 @@ func TestRotationSuccess(t *testing.T) {
 			t.Errorf("want one RS256 rotation with %s grace, got %+v", tc.grace, r)
 		}
 	}
+}
+
+func TestRotationPublishesPreviousKeyOnlyDuringGrace(t *testing.T) {
+	e := newHandlerEnv(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks, err := jwt.NewKeySet(key, jwt.WithClock(e.clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.deps.Tokens, err = token.New(token.Config{
+		Issuer: issuer, Keys: ks, Signer: jwt.NewSigner(ks), Verifier: jwt.NewVerifier(ks),
+		Store: e.store, Clock: e.clock, Random: oauth.CryptoRandom{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.deps.KeyRotator = ks
+	e.h = server.New(e.deps)
+	checkJWKS := func(want ...string) {
+		t.Helper()
+		rec := e.get("/.well-known/jwks.json")
+		var set jose.JSONWebKeySet
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &set) != nil {
+			t.Fatalf("invalid JWKS response (status %d)", rec.Code)
+		}
+		if len(set.Keys) != len(want) {
+			t.Fatalf("JWKS has %d keys, want %v", len(set.Keys), want)
+		}
+		for _, id := range want {
+			if keys := set.Key(id); len(keys) != 1 || !keys[0].IsPublic() {
+				t.Fatalf("expected one public key for kid %q", id)
+			}
+		}
+	}
+	initial := ks.Kid()
+	checkJWKS(initial)
+	rec := rotationRequest(e.h, "POST", `{"alg":"RS256","grace_seconds":60}`)
+	doc := checkRotationResponse(t, rec, http.StatusOK)
+	next, _ := doc["new_kid"].(string)
+	if len(doc) != 2 || initial == "" || doc["previous_kid"] != initial || next == "" || next == initial {
+		t.Fatal("expected the original kid and a distinct, nonempty new kid")
+	}
+	e.clock.t = e.clock.t.Add(59 * time.Second)
+	checkJWKS(initial, next)
+	e.clock.t = e.clock.t.Add(time.Second)
+	checkJWKS(next)
 }
 
 func TestRotationFailureHidesInternalDetails(t *testing.T) {
