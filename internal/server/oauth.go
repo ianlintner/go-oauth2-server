@@ -819,6 +819,9 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		// RFC 8693 exchange validates tokens through the token service, so it
 		// is served (and therefore advertised) only when that is wired.
 		doc["grant_types_supported"] = append(doc["grant_types_supported"].([]string), authcode.GrantTokenExchange)
+		// RFC 9701 §7: advertise the algorithms the introspection endpoint
+		// signs JWT-secured responses with.
+		doc["introspection_signing_alg_values_supported"] = []string{"RS256"}
 	}
 	if h.loginEnabled {
 		doc["device_authorization_endpoint"] = base + "/oauth/device_authorization"
