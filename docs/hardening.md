@@ -68,13 +68,16 @@ jq -e '.profile == "hardening" and .executed == 42 and .passed == 36 and .failed
 ```
 
 At this pin the runner returned `pass`: **36/42 passed, 0 failed, 6 deferred**.
-All **22/22 stable** scenarios passed. Passing scenarios cover **18/18 MUST/MUST NOT**
-requirements in the Go implementation, including all 4 `hardening.jwks.*`
+All **22/22 stable** scenarios passed. Of the profile's 18 MUST/MUST NOT
+requirements, **10/18 have a `stable` scenario at this pin** and all 10 of
+those stable scenarios pass. Separately, passing draft/SHOULD scenarios are
+evidence only, not MUST-stable coverage: these include all 4 `hardening.jwks.*`
 rotation drafts (`kid-unique-across-rotation`, `new-tokens-use-new-kid`,
 `old-key-published-during-grace`, `old-key-retired-after-grace`) and
-`hardening.key-strength.rsa-3072-default` (`level: SHOULD`,
-`status: reference-deviation`). CI requires all stable results to pass, no
-failures, and explicit passes for `hardening.key-strength.rsa-3072-default`
+`hardening.key-strength.rsa-3072-default`, all `level: SHOULD`. The 8 remaining
+MUST/MUST NOT requirements have only draft or reference-deviation scenarios,
+so no 18/18 MUST pass is claimed here. CI requires all stable results to pass,
+no failures, and explicit passes for `hardening.key-strength.rsa-3072-default`
 and `hardening.jwks.new-tokens-use-new-kid`.
 
 **Honest denominator:** only **10/18 (56%)** of the hardening MUST/MUST NOT

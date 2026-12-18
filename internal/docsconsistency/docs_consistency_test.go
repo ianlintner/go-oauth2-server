@@ -107,8 +107,10 @@ func TestHardeningClaimIsConsistentAcrossDocs(t *testing.T) {
 		"42 executed", "22 `stable`", "38 files", "4 cross-directory",
 		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
 		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"level: SHOULD", "draft/SHOULD passes are evidence, not MUST-stable",
 	)
-	requireNotContains(t, "conformance.yaml", manifest, "39/42", "claims 100%")
+	requireNotContains(t, "conformance.yaml", manifest, "39/42", "claims 100%",
+		"18/18 pass includes all four", "including all 18/18 MUST/MUST NOT Go")
 
 	doc := repoFile(t, "docs/hardening.md")
 	requireContains(t, "docs/hardening.md", doc,
@@ -116,14 +118,18 @@ func TestHardeningClaimIsConsistentAcrossDocs(t *testing.T) {
 		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
 		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
 		"CONFORMANCE_PROFILE=hardening", "jq -e",
+		"level: SHOULD", "evidence only, not MUST-stable coverage",
+		"8 remaining\nMUST/MUST NOT",
 	)
-	requireNotContains(t, "docs/hardening.md", doc, "39/42", "3 intentionally deferred")
+	requireNotContains(t, "docs/hardening.md", doc, "39/42", "3 intentionally deferred",
+		"cover **18/18 MUST/MUST NOT**", "18/18 pass includes all four")
 
 	readme := repoFile(t, "README.md")
 	requireContains(t, "README.md", readme,
 		"operations and hardening", "docs/hardening.md", "22 stable", "10/18", "V-10",
+		"all `level: SHOULD`", "other 8 MUST/MUST NOT requirements",
 	)
-	requireNotContains(t, "README.md", readme, "39/42")
+	requireNotContains(t, "README.md", readme, "39/42", "all 18/18 MUST/MUST NOT Go")
 }
 
 // TestConformancePinClaimsMatchSources verifies that neither conformance.yaml
