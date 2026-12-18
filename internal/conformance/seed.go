@@ -305,16 +305,12 @@ func (s *Seed) validate() error {
 		if !protectedResourcePattern.MatchString(pr.Resource) {
 			return fmt.Errorf("protected_resources[%d].resource %q must be an absolute http(s) URI with a non-root path, no query and no fragment", i, pr.Resource)
 		}
-		if len(pr.Scopes) == 0 {
-			return fmt.Errorf("protected_resources[%d].scopes must not be empty", i)
-		}
+		// Contract §2b: both arrays may be empty; only blank items are
+		// invalid (schema items have minLength 1).
 		for _, scope := range pr.Scopes {
 			if scope == "" {
 				return fmt.Errorf("protected_resources[%d].scopes must not contain an empty scope", i)
 			}
-		}
-		if len(pr.AllowedClients) == 0 {
-			return fmt.Errorf("protected_resources[%d].allowed_clients must not be empty", i)
 		}
 		for _, id := range pr.AllowedClients {
 			if id == "" {

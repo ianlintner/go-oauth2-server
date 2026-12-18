@@ -55,6 +55,12 @@ func (h *protectedResourceHandlers) metadata(w http.ResponseWriter, r *http.Requ
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
+	// Without a configured issuer there is no absolute resource identifier
+	// to publish (RFC 9728 §2); never serve a malformed relative document.
+	if h.issuer == "" {
+		http.NotFound(w, r)
+		return
+	}
 	h.write(w, h.issuer, []string{"openid", "read"})
 }
 
@@ -64,7 +70,7 @@ func (h *protectedResourceHandlers) pathMetadata(w http.ResponseWriter, r *http.
 		return
 	}
 	key := strings.TrimPrefix(r.PathValue("path"), "/")
-	if key == "" || h.ambiguousPath {
+	if key == "" || h.ambiguousPath || h.issuer == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -74,7 +80,9 @@ func (h *protectedResourceHandlers) pathMetadata(w http.ResponseWriter, r *http.
 		http.NotFound(w, r)
 		return
 	}
-	h.write(w, pr.Resource, []string(pr.Scopes))
+	scopes := make([]string, len(pr.Scopes))
+	copy(scopes, pr.Scopes)
+	h.write(w, pr.Resource, scopes)
 }
 
 // write emits an RFC 9728 §3 document. Every URL is absolute and derived from

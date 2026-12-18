@@ -156,3 +156,36 @@ func TestUserInfoBearerChallengesCarryResourceMetadata(t *testing.T) {
 		}
 	}
 }
+
+// Contract §2b permits empty scopes/allowed_clients arrays. A seeded entry
+// with both empty must still publish valid path-insertion metadata.
+func TestProtectedResourceMetadataWithEmptySeedArrays(t *testing.T) {
+	d := prDeps()
+	d.ProtectedResources = []conformance.ProtectedResource{{Resource: prResource1}}
+	assertPRFields(t, prGet(t, server.New(d), "/.well-known/oauth-protected-resource/resource1"), prResource1, []string{})
+}
+
+// A router with no configured issuer has no absolute resource identifier to
+// advertise: both documents must 404 rather than emit a malformed relative URL.
+func TestProtectedResourceMetadataWithoutIssuerIsNotFound(t *testing.T) {
+	h := server.NewRouter()
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/resource1",
+	} {
+		if rec := prGet(t, h, path); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+// Duplicate path keys injected directly through Deps (bypassing seed
+// validation) must fail closed deterministically, never pick one arbitrarily.
+func TestProtectedResourceMetadataAmbiguousPathFailsClosed(t *testing.T) {
+	d := prDeps()
+	d.ProtectedResources = append(d.ProtectedResources,
+		conformance.ProtectedResource{Resource: "https://other.example/resource1", Scopes: []string{"write"}})
+	if rec := prGet(t, server.New(d), "/.well-known/oauth-protected-resource/resource1"); rec.Code != http.StatusNotFound {
+		t.Fatalf("ambiguous path: status = %d, want 404", rec.Code)
+	}
+}

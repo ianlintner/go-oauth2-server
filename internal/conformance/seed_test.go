@@ -584,13 +584,12 @@ users:
 	good := func(entry string) string { return base + "protected_resources:\n" + entry }
 	tests := map[string]string{
 		"valid":           good("  - {resource: https://r.example/resource1, scopes: [read], allowed_clients: [c]}\n"),
+		"empty arrays":    good("  - {resource: https://r.example/resource1, scopes: [], allowed_clients: []}\n"),
 		"fragment":        good("  - {resource: https://r.example/a#f, scopes: [read], allowed_clients: [c]}\n"),
 		"query":           good("  - {resource: https://r.example/a?q=1, scopes: [read], allowed_clients: [c]}\n"),
 		"relative":        good("  - {resource: /a, scopes: [read], allowed_clients: [c]}\n"),
 		"root only":       good("  - {resource: https://r.example/, scopes: [read], allowed_clients: [c]}\n"),
-		"empty scopes":    good("  - {resource: https://r.example/a, scopes: [], allowed_clients: [c]}\n"),
 		"blank scope":     good("  - {resource: https://r.example/a, scopes: [\"\"], allowed_clients: [c]}\n"),
-		"empty clients":   good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: []}\n"),
 		"duplicate URI":   good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c]}\n  - {resource: https://r.example/a, scopes: [write], allowed_clients: [c]}\n"),
 		"colliding paths": good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c]}\n  - {resource: https://other.example/a, scopes: [write], allowed_clients: [c]}\n"),
 		"unknown key":     good("  - {resource: https://r.example/a, scopes: [read], allowed_clients: [c], bogus: 1}\n"),
@@ -598,12 +597,17 @@ users:
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
 			seed, err := conformance.LoadSeed(writeSeed(t, body))
-			if name == "valid" {
+			if name == "valid" || name == "empty arrays" {
 				if err != nil {
 					t.Fatalf("LoadSeed: %v", err)
 				}
 				pr := seed.ProtectedResources
-				if len(pr) != 1 || pr[0].Resource != "https://r.example/resource1" || len(pr[0].Scopes) != 1 {
+				wantScopes := 1
+				if name == "empty arrays" {
+					wantScopes = 0
+				}
+				if len(pr) != 1 || pr[0].Resource != "https://r.example/resource1" ||
+					len(pr[0].Scopes) != wantScopes || len(pr[0].AllowedClients) != wantScopes {
 					t.Fatalf("parsed = %+v", pr)
 				}
 				return
