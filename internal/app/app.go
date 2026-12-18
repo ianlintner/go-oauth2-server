@@ -156,7 +156,7 @@ func Run(ctx context.Context, opts Options) error {
 	// persisted signing key and serves introspection, revocation and JWKS.
 	// Production refuses to invent a signing key; development/test fall back
 	// to an ephemeral one only when the file carries placeholder material.
-	ks, err := jwt.PrepareKeySet(cfg.SigningKeyFile, cfg.Environment == config.EnvProduction)
+	ks, err := jwt.PrepareKeySet(cfg.SigningKeyFile, cfg.Environment == config.EnvProduction, jwt.WithClock(oauth.SystemClock{}))
 	if err != nil {
 		closeListener()
 		return fmt.Errorf("signing keys: %w", err)

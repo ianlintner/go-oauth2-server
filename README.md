@@ -19,7 +19,7 @@ Go port of [`rust-oauth2-server`](https://github.com/ianlintner/rust-oauth2-serv
 
 ## Signing algorithm
 
-Access tokens and ID tokens are signed RS256 only; JWKS advertises `RS256` and discovery lists `id_token_signing_alg_values_supported: ["RS256"]`. The signing key must carry an RSA modulus of at least 2048 bits; a smaller one is refused. RSA-3072+ is **not** the default yet: `internal/jwt` hardcodes `minRSABits = 2048`, and the ephemeral key a development/test run generates for the literal placeholder key is also 2048 bits (`rsaBits = 2048`). An operator-supplied 3072/4096-bit key is accepted as-is. Algorithm agility for server-issued tokens (RS384/PS256/PS384/ES384, then ML-DSA under RFC 9964 as `kty: AKP`) is future work and is not implemented; the only algorithm agility today is on *inbound* material — `private_key_jwt` accepts RS256/ES256/PS256, and DPoP proofs accept ES256/ES384/EdDSA.
+Access tokens and ID tokens are signed RS256 only; JWKS advertises `RS256` and discovery lists `id_token_signing_alg_values_supported: ["RS256"]`. The signing key must carry an RSA modulus of at least 2048 bits; a smaller one is refused. Generated keys (the ephemeral key for literal placeholder material in development/test, and every key produced by `rotate-key`) are RSA-3072; imported PEM keys remain accepted down to the 2048-bit floor. Rotation persists a version-1 JSON keyring containing the active PKCS#8 private key and in-grace retired PKIX public keys; the previous key stays verifiable only until its `retire_at` (use `--grace 0s` for immediate revocation). Algorithm agility for server-issued tokens (RS384/PS256/PS384/ES384, then ML-DSA under RFC 9964 as `kty: AKP`) is future work and is not implemented; the only algorithm agility today is on *inbound* material — `private_key_jwt` accepts RS256/ES256/PS256, and DPoP proofs accept ES256/ES384/EdDSA.
 
 ## Endpoint access notes
 
@@ -58,10 +58,10 @@ CONFORMANCE_PROFILE=sender-constrained OAUTH2_CONFORMANCE_MTLS_FIXTURES=1 script
 
 ## Running
 
-Generate a signing key before the first run. The file must hold an RSA private key in PEM form (PKCS#1 or PKCS#8) with a modulus of at least 2048 bits; a development run without a real key can instead write the literal text `placeholder-key-material`, and the server then generates a throwaway 2048-bit key for that process only (production never invents a key):
+Generate a signing key before the first run. The file must hold an RSA private key in PEM form (PKCS#1 or PKCS#8) with a modulus of at least 2048 bits; a development run without a real key can instead write the literal text `placeholder-key-material`, and the server then generates a throwaway RSA-3072 key for that process only (production never invents a key). `OAUTH2_SIGNING_KEY_FILE` also accepts a strict version-1 JSON keyring (`{"version":1,"active":{...},"retired":[...]}`) written at mode `0600`; `oauth2-server rotate-key [--key-file PATH] [--grace 24h]` rotates it atomically to a new RSA-3072 key, retaining the previous public key only for the grace window (`--grace 0s` revokes immediately, max `8760h`), and prints `new_kid`, `previous_kid` and `retire_at` as one JSON line. Without `--key-file`, the CLI uses `OAUTH2_SIGNING_KEY_FILE`; symlinks, loose permissions, empty and placeholder files are refused. Rotate deliberately: pre-rotation tokens stop verifying once the grace window ends:
 
 ```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /path/to/signing.key
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out /path/to/signing.key
 chmod 600 /path/to/signing.key
 ```
 

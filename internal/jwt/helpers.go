@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
 )
 
 func parsePKCS1(b []byte) (*rsa.PrivateKey, error) {
@@ -59,6 +62,46 @@ func marshalRSAPrivateKeyPEM(t requireTB, key *rsa.PrivateKey) []byte {
 		t.Fatalf("marshal private key: %v", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+// activeKey returns the active private key and kid under a read lock.
+func (ks *KeySet) activeKey() (*rsa.PrivateKey, string) {
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+	return ks.key, ks.kid
+}
+
+// liveRetiredLocked returns retired keys still in their grace window.
+// Caller holds at least ks.mu.RLock().
+func (ks *KeySet) liveRetiredLocked(now time.Time) []retiredKey {
+	live := make([]retiredKey, 0, len(ks.retired))
+	for _, r := range ks.retired {
+		if r.retireAt != nil && now.Before(*r.retireAt) {
+			live = append(live, r)
+		}
+	}
+	return live
+}
+
+// jwksLocked builds the published set from the active key plus live retired
+// keys. Caller holds at least ks.mu.RLock().
+func (ks *KeySet) jwksLocked(now time.Time) jose.JSONWebKeySet {
+	keys := make([]jose.JSONWebKey, 0, 1+len(ks.retired))
+	keys = append(keys, jose.JSONWebKey{
+		Key:       &ks.key.PublicKey,
+		KeyID:     ks.kid,
+		Algorithm: string(jose.RS256),
+		Use:       "sig",
+	})
+	for _, r := range ks.liveRetiredLocked(now) {
+		keys = append(keys, jose.JSONWebKey{
+			Key:       r.key,
+			KeyID:     r.kid,
+			Algorithm: string(jose.RS256),
+			Use:       "sig",
+		})
+	}
+	return jose.JSONWebKeySet{Keys: keys}
 }
 
 type requireTB interface {

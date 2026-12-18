@@ -527,3 +527,73 @@ func TestJWKSExposesPublicKeys(t *testing.T) {
 		t.Fatalf("unexpected jwk: %+v", set.Keys[0])
 	}
 }
+
+// rotationClock lets the jwt KeySet and token.Service share one timeline.
+type rotationClock struct{ t time.Time }
+
+func (c *rotationClock) Now() time.Time { return c.t }
+
+func TestRotationGraceInTokenService(t *testing.T) {
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	clock := &rotationClock{t: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
+	ks, err := jwt.NewKeySet(key, jwt.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newStore(t)
+	svc, err := token.New(token.Config{
+		Issuer: testIssuer, Signer: jwt.NewSigner(ks, jwt.WithType("at+jwt")),
+		Verifier: jwt.NewVerifier(ks, jwt.WithRequiredType("at+jwt")),
+		Keys:     ks, Store: st, Clock: clock, Random: &seqRandom{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := issue(t, svc, "client", "user", "openid")
+	oldKID := ks.KeyID()
+	if _, _, err := ks.Rotate("RS256", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.Introspect(context.Background(), at.Value)
+	if err != nil || !info.Active {
+		t.Fatalf("introspect pre-rotation token during grace: active=%v err=%v", info.Active, err)
+	}
+	if _, err := svc.VerifyAccessToken(context.Background(), at.Value); err != nil {
+		t.Fatalf("verify pre-rotation token during grace: %v", err)
+	}
+	clock.t = clock.t.Add(time.Hour + time.Second)
+	info, err = svc.Introspect(context.Background(), at.Value)
+	if err != nil || info.Active {
+		t.Fatalf("introspect after grace: active=%v err=%v", info.Active, err)
+	}
+	if _, err := svc.VerifyAccessToken(context.Background(), at.Value); err == nil {
+		t.Fatal("verify succeeded after grace")
+	}
+	_ = oldKID
+}
+
+func TestRotationImmediateRevocationInTokenService(t *testing.T) {
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	clock := &rotationClock{t: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
+	ks, err := jwt.NewKeySet(key, jwt.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newStore(t)
+	svc, err := token.New(token.Config{
+		Issuer: testIssuer, Signer: jwt.NewSigner(ks, jwt.WithType("at+jwt")),
+		Verifier: jwt.NewVerifier(ks, jwt.WithRequiredType("at+jwt")),
+		Keys:     ks, Store: st, Clock: clock, Random: &seqRandom{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := issue(t, svc, "client", "user", "openid")
+	if _, _, err := ks.Rotate("RS256", 0); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.Introspect(context.Background(), at.Value)
+	if err != nil || info.Active {
+		t.Fatalf("grace-0 introspect: active=%v err=%v", info.Active, err)
+	}
+}

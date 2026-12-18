@@ -59,6 +59,7 @@ type Signer interface {
 // discovery endpoint (RFC 8414). The jwt.KeySet satisfies it.
 type KeySet interface {
 	KeyID() string
+	HasKeyID(kid string) bool
 	PublicJWKS() (json.RawMessage, error)
 }
 
@@ -540,9 +541,9 @@ func (s *Service) resolve(ctx context.Context, token string) (claims, error) {
 		return claims{}, errInvalidToken
 	}
 
-	// The kid claim, when present, must match the active key. (The signature
-	// was already checked against the correct key by the verifier.)
-	if kid, ok := m["kid"].(string); ok && s.keys != nil && kid != s.keys.KeyID() {
+	// The kid claim, when present, must name a live key (active or in grace).
+	// (The signature was already checked against the correct key by the verifier.)
+	if kid, ok := m["kid"].(string); ok && s.keys != nil && !s.keys.HasKeyID(kid) {
 		return claims{}, errInvalidToken
 	}
 
