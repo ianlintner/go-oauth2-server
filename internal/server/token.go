@@ -3,7 +3,10 @@ package server
 import (
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
@@ -15,13 +18,26 @@ import (
 // caller authenticates as a client exactly as at the token endpoint; a token
 // is reported active only when it belongs to that client, so one client
 // cannot gain information about another's tokens.
+//
+// When the caller negotiates application/token-introspection+jwt (RFC 9701)
+// with q > 0 and it is not outranked by application/json, the response is the
+// signed introspection JWS instead of the plain RFC 7662 JSON body.
 func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
+	// Determine content negotiation before client authentication, because the
+	// authentication failure status depends on it (RFC 9701 §5 requires 400,
+	// not 401, for a caller that negotiated JWT introspection).
+	jwtNegotiated := introspectNegotiatesJWT(r.Header.Get("Accept"))
+
 	p, client, err := h.readClientRequest(w, r)
 	if err != nil {
+		if jwtNegotiated {
+			h.fail(w, r, jwtIntrospectInvalidClient(err))
+			return
+		}
 		h.fail(w, r, err)
 		return
 	}
@@ -29,7 +45,7 @@ func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 	// identified by its client_id, which is not authentication, so it is
 	// refused here (revocation still accepts it, RFC 7009 §2.1).
 	if client.Public {
-		h.fail(w, r, oauth.InvalidClient("introspection requires client authentication", true))
+		h.fail(w, r, introspectInvalidClient(jwtNegotiated))
 		return
 	}
 	if h.tokens == nil {
@@ -56,7 +72,68 @@ func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 		info = token.TokenInfo{Active: false}
 	}
 
+	if jwtNegotiated {
+		jwtBody, err := h.tokens.IntrospectJWT(r.Context(), client.ID, introspectBody(info))
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/token-introspection+jwt")
+		noStore(w)
+		w.WriteHeader(http.StatusOK)
+		// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- jwtBody is a compact JWS, not user HTML.
+		_, _ = w.Write([]byte(jwtBody))
+		return
+	}
 	writeJSON(w, http.StatusOK, introspectBody(info))
+}
+
+// introspectNegotiatesJWT reports whether Accept explicitly selects
+// application/token-introspection+jwt (RFC 9701): q > 0 and not outranked by
+// application/json. Bare */* or application/* never match.
+func introspectNegotiatesJWT(accept string) bool {
+	const jwtMT = "application/token-introspection+jwt"
+	jwtQ, jwtSeen := -1.0, false
+	jsonQ := -1.0
+	for _, part := range strings.Split(accept, ",") {
+		media, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+		if err != nil {
+			continue // malformed range never matches
+		}
+		q := 1.0
+		if raw, ok := params["q"]; ok {
+			f, err := strconv.ParseFloat(raw, 64)
+			if err != nil || f < 0 || f > 1 {
+				continue
+			}
+			q = f
+		}
+		switch {
+		case strings.EqualFold(media, jwtMT):
+			jwtQ, jwtSeen = q, true
+		case strings.EqualFold(media, "application/json"):
+			jsonQ = q
+		}
+	}
+	return jwtSeen && jwtQ > 0 && jwtQ >= jsonQ
+}
+
+// jwtIntrospectInvalidClient maps a failed client authentication onto the
+// RFC 9701 §5 contract: 400 invalid_client, no WWW-Authenticate. Non-
+// invalid_client errors pass through unchanged.
+func jwtIntrospectInvalidClient(err error) error {
+	e := oauth.AsError(err)
+	if e == nil || e.Code != oauth.CodeInvalidClient {
+		return err
+	}
+	return oauth.InvalidClient(e.Description, false)
+}
+
+// introspectInvalidClient answers an unauthenticated or public client. RFC
+// 9701 §5 requires 400 (no WWW-Authenticate) when JWT is negotiated; plain
+// RFC 7662 keeps 401 invalid_client.
+func introspectInvalidClient(jwtNegotiated bool) error {
+	return oauth.InvalidClient("introspection requires client authentication", !jwtNegotiated)
 }
 
 // introspectBody renders the RFC 7662 §2.2 response. An inactive token yields

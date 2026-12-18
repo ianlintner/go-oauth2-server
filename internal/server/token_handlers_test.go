@@ -106,13 +106,14 @@ func newTokenEnvDepsWithWrap(t *testing.T, wrap func(oauth.Store) oauth.Store, r
 	signer := jwt.NewSigner(ks, jwt.WithType(token.AccessTokenType))
 	verifier := jwt.NewVerifier(ks, jwt.WithRequiredType(token.AccessTokenType))
 	tokens, err := token.New(token.Config{
-		Issuer:   issuer,
-		Signer:   signer,
-		Verifier: verifier,
-		Keys:     ks,
-		Store:    svcStore,
-		Clock:    clk,
-		Random:   rnd,
+		Issuer:              issuer,
+		Signer:              signer,
+		Verifier:            verifier,
+		Keys:                ks,
+		IntrospectionSigner: jwt.NewSigner(ks, jwt.WithType(token.IntrospectionTokenType)),
+		Store:               svcStore,
+		Clock:               clk,
+		Random:              rnd,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -499,5 +500,16 @@ func TestMetadataDoesNotAdvertiseNoneForIntrospection(t *testing.T) {
 	}
 	if !has("revocation_endpoint_auth_methods_supported") {
 		t.Fatal("revocation should still advertise none")
+	}
+}
+
+func TestMetadataAdvertisesIntrospectionSigningAlgs(t *testing.T) {
+	e := newTokenEnv(t)
+	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
+		m := jsonBody(t, e.get(path))
+		algs, ok := m["introspection_signing_alg_values_supported"].([]any)
+		if !ok || len(algs) != 1 || algs[0] != "RS256" {
+			t.Fatalf("%s introspection_signing_alg_values_supported = %v, want [RS256]", path, m["introspection_signing_alg_values_supported"])
+		}
 	}
 }

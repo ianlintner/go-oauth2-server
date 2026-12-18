@@ -36,6 +36,11 @@ const AccessTokenType = "at+jwt"
 // key set as id_tokens, so the published JWKS verifies it.
 const LogoutTokenType = "logout+jwt" // #nosec G101 -- public JOSE typ value, not a credential
 
+// IntrospectionTokenType is the JOSE typ header of an RFC 9701 JWT-secured
+// token introspection response. It is signed with the same RS256 key set as
+// access tokens, so the published JWKS verifies it.
+const IntrospectionTokenType = "token-introspection+jwt"
+
 // LogoutTokenTTL is the validity window of a logout token. Short-lived by
 // design: a logout token is a one-shot event notification.
 const LogoutTokenTTL = 120 * time.Second
@@ -82,6 +87,11 @@ type Config struct {
 	// IssueLogoutToken fails closed.
 	LogoutSigner Signer
 
+	// IntrospectionSigner signs RFC 9701 JWT-secured token introspection
+	// responses with typ "token-introspection+jwt" using the published RS256
+	// key set. Optional: without it IntrospectJWT fails closed.
+	IntrospectionSigner Signer
+
 	Store  oauth.Store
 	Clock  oauth.Clock
 	Random oauth.Random
@@ -99,6 +109,7 @@ type Service struct {
 	idSigner     Signer
 	idVer        oauth.Verifier
 	logoutSigner Signer
+	introSigner  Signer
 	store        oauth.Store
 	clock        oauth.Clock
 	rnd          oauth.Random
@@ -128,6 +139,7 @@ func New(cfg Config) (*Service, error) {
 		idSigner:     cfg.IDSigner,
 		idVer:        cfg.IDVerifier,
 		logoutSigner: cfg.LogoutSigner,
+		introSigner:  cfg.IntrospectionSigner,
 		store:        cfg.Store,
 		clock:        cfg.Clock,
 		rnd:          cfg.Random,
