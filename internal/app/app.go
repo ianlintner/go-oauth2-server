@@ -277,7 +277,9 @@ func Run(ctx context.Context, opts Options) error {
 	// legitimately register the runner's loopback logout receiver, so only
 	// test mode gets a client that may dial it; production keeps the default.
 	var logoutHTTPClient *http.Client
+	var keyRotator server.KeyRotator
 	if cfg.ConformanceMode {
+		keyRotator = ks
 		logoutHTTPClient = &http.Client{
 			Timeout: time.Second,
 			Transport: &http.Transport{
@@ -292,6 +294,7 @@ func Run(ctx context.Context, opts Options) error {
 		Ping:                        st.Ping,
 		Conformance:                 cfg.ConformanceMode,
 		ConformanceDetail:           conformanceDetail,
+		KeyRotator:                  keyRotator,
 		MTLSBaseURL:                 cfg.MTLSBaseURL,
 		ProviderBaseURLConfigurable: cfg.ProviderBaseURLConfigurable(),
 		Service:                     svc,

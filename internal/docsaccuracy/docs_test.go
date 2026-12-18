@@ -57,12 +57,26 @@ func TestREADMEClaimsImplementedExtensionsAndMountedRoutes(t *testing.T) {
 		"/auth/login/{provider}",
 		"/auth/callback/{provider}",
 		"/conformance/storage-fault",
+		"POST /conformance/rotate-signing-key", "docs/hardening.md",
 	)
 	requireNotContains(t, "README.md", readme,
 		"JAR, RAR, client assertions (RFC 9101/9396/7523) are not implemented",
 		"operations-ratchet.txt",
 		"ratcheted G-06 harness slice",
 	)
+}
+
+func TestHardeningDocsCoverRotationAndDeferrals(t *testing.T) {
+	const path = "docs/hardening.md"
+	requireContains(t, path, readRepoFile(t, path),
+		"RFC 9207", "form_post", "Cache-Control: public, max-age=300",
+		"RSA-3072", "2048-bit", "v1 JSON keyring", "oauth2-server rotate-key",
+		"POST /conformance/rotate-signing-key", "key-rotation", "36/42", "22/22", "18/18",
+		"6 deferred", "C-V1-PROMOTE-C",
+		"rsa-3072-default", "prefer-ec-eddsa", "pq-default-server-created",
+		"cross-jwt-confusion", "refresh-and-id-token-not-bearer",
+		"kid-unique-across-rotation", "new-tokens-use-new-kid",
+		"old-key-published-during-grace", "old-key-retired-after-grace")
 }
 
 func TestExtendedGrantsDocsSayJARAndRARAreImplemented(t *testing.T) {

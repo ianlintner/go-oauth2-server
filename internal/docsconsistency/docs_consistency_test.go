@@ -86,6 +86,7 @@ func TestReadmeListsMountedRoutes(t *testing.T) {
 		"/oauth/logout", "/connect/register", "/connect/register/{id}",
 		"/healthz", "/health", "/ready", "/metrics",
 		"/events/health", "/auth/login/{provider}", "/auth/callback/{provider}",
+		"POST /conformance/rotate-signing-key",
 	} {
 		base := strings.SplitN(route, "{", 2)[0]
 		if !strings.Contains(server, base) {
@@ -116,6 +117,11 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 		"also pinned in conformance-contract.yaml",
 		"b7620924068f32c8800cb23c8d47b6c1b2b6c583",
 	)
+
+	hardening := repoFile(t, "docs/hardening.md")
+	requireContains(t, "docs/hardening.md", hardening,
+		"Pinned contract: `"+match[1][:7]+"`", "CONFORMANCE_PROFILE=hardening",
+		"POST /conformance/rotate-signing-key", "key-rotation")
 
 	sender := repoFile(t, "docs/sender-constrained.md")
 	requireContains(t, "docs/sender-constrained.md", sender,

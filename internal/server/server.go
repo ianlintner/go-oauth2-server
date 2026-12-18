@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
@@ -21,6 +22,12 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/social"
 	"github.com/ianlintner/go-oauth2-server/internal/token"
 )
+
+// KeyRotator changes the active signing key and retains the previous public
+// key for the requested grace period (conformance interface §7.14).
+type KeyRotator interface {
+	Rotate(alg string, grace time.Duration) (newKID, prevKID string, err error)
+}
 
 // Deps are the collaborators the router needs.
 type Deps struct {
@@ -33,6 +40,7 @@ type Deps struct {
 	// mode and no test detail is exposed anywhere.
 	Conformance       bool
 	ConformanceDetail *health.ConformanceDetail
+	KeyRotator        KeyRotator // Optional; ignored outside conformance mode.
 
 	// Service and Sessions enable the OAuth endpoints; both are required
 	// together. Issuer is the exact configured issuer identifier (RFC 9207
@@ -172,8 +180,11 @@ func New(d Deps) http.Handler {
 	}
 
 	if d.Conformance {
-		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL, d.ProviderBaseURLConfigurable))
+		mux.HandleFunc("GET /conformance/capabilities", capabilities(d.MTLSBaseURL, d.ProviderBaseURLConfigurable, d.KeyRotator != nil))
 		mux.HandleFunc("POST /conformance/storage-fault", storageFaultHandler(fault))
+		if d.KeyRotator != nil {
+			mux.HandleFunc("POST /conformance/rotate-signing-key", rotateSigningKeyHandler(d.KeyRotator))
+		}
 	}
 
 	if d.Service != nil && d.Sessions != nil {
