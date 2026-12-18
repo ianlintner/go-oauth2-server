@@ -198,7 +198,7 @@ func TestMTLSRefusesAmbiguousOrMissingTrustAnchor(t *testing.T) {
 	}
 }
 
-func TestMTLSDisabledAdvertisesOnlyStorageFault(t *testing.T) {
+func TestMTLSDisabledAdvertisesStorageFaultAndKeyRotation(t *testing.T) {
 	env := devEnv(t)
 	writeSeed(t, env, seedBody)
 	r := boot(t, env)
@@ -207,7 +207,7 @@ func TestMTLSDisabledAdvertisesOnlyStorageFault(t *testing.T) {
 		t.Fatalf("advertised without a listener: %v", meta)
 	}
 	_, _, caps := getJSON(t, r.base+"/conformance/capabilities")
-	if c, _ := caps["capabilities"].([]any); len(c) != 1 || c[0] != "storage-fault" {
+	if c, _ := caps["capabilities"].([]any); len(c) != 2 || c[0] != "storage-fault" || c[1] != "key-rotation" {
 		t.Fatalf("capabilities = %v", caps)
 	}
 	if _, ok := caps["mtls"]; ok {
