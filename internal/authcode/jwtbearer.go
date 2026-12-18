@@ -121,7 +121,7 @@ func (s *Service) jwtBearer(ctx context.Context, client oauth.Client, p oauth.Pa
 	}
 	// Issue against the same resource resolver as the other grants: without
 	// it the token service refuses to mint an audience-less access token.
-	audience, err := s.validateResource(client, p.Get("resource"))
+	audience, err := s.validateResources(client, p.Values("resource"))
 	if err != nil {
 		return TokenResponse{}, err
 	}

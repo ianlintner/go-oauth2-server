@@ -119,7 +119,7 @@ func (h *oauthHandlers) requireApproval(w http.ResponseWriter, r *http.Request, 
 // previewed, never spent; a request object is verified exactly as at the
 // authorization endpoint.
 func (h *oauthHandlers) consentRequest(ctx context.Context, rq string) (authcode.AuthRequest, error) {
-	p, err := oauth.ParseParams(rq)
+	p, err := oauth.ParseParamsWithRepeats(rq, "resource")
 	if err != nil {
 		return authcode.AuthRequest{}, err
 	}
@@ -162,7 +162,7 @@ func (h *oauthHandlers) consentForm(w http.ResponseWriter, r *http.Request) {
 	// Ensure any carried _consent demand matches the exact request being
 	// displayed; strip foreign or invalid demands so a form for one client can
 	// never carry another request's consent demand.
-	if rp, parseErr := oauth.ParseParams(rq); parseErr == nil && rp.Has(consentParam) {
+	if rp, parseErr := oauth.ParseParamsWithRepeats(rq, "resource"); parseErr == nil && rp.Has(consentParam) {
 		expectedReqID := authRequestID(rp, req)
 		if _, proofReqID, ok := h.sessions.ParseConsentProof(rp.Get(consentParam)); !ok || !hmac.Equal([]byte(proofReqID), []byte(expectedReqID)) {
 			rq = stripParam(rq, consentParam)
@@ -240,7 +240,7 @@ func (h *oauthHandlers) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	switch p.Get("decision") {
 	case "approve":
-		rp, err := oauth.ParseParams(rq)
+		rp, err := oauth.ParseParamsWithRepeats(rq, "resource")
 		if err != nil {
 			h.fail(w, r, err)
 			return

@@ -2,6 +2,8 @@ package oauth_test
 
 import (
 	"errors"
+	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
@@ -67,6 +69,55 @@ func TestParseParamsRejectsMalformedEncoding(t *testing.T) {
 		if !errors.As(err, &oe) || oe.Code != oauth.CodeInvalidRequest {
 			t.Fatalf("ParseParams(%q) err = %v, want invalid_request", raw, err)
 		}
+	}
+}
+
+func TestParseParamsWithRepeatsAllowsOnlyOptedInNames(t *testing.T) {
+	p, err := oauth.ParseParamsWithRepeats("client_id=abc&resource=https%3A%2F%2Fa.example%2F&state=&resource=https%3A%2F%2Fb.example%2F&resource=", "resource")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Get("resource"); got != "https://a.example/" {
+		t.Fatalf("Get(resource) = %q", got)
+	}
+	want := []string{"https://a.example/", "https://b.example/"}
+	if got := p.Values("resource"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Values(resource) = %q, want %q", got, want)
+	}
+	got := p.Values("resource")
+	got[0] = "mutated"
+	if p.Values("resource")[0] != want[0] {
+		t.Fatal("Values must return a defensive copy")
+	}
+}
+
+func TestParseParamsWithRepeatsStillRejectsOtherDuplicates(t *testing.T) {
+	for _, raw := range []string{
+		"client_id=a&client_id=b&resource=https%3A%2F%2Fa.example%2F",
+		"client_id=a&client_id=b", "state=&state=x&resource=https%3A%2F%2Fa.example%2F",
+	} {
+		_, err := oauth.ParseParamsWithRepeats(raw, "resource")
+		var oe *oauth.Error
+		if !errors.As(err, &oe) || oe.Code != oauth.CodeInvalidRequest {
+			t.Fatalf("ParseParamsWithRepeats(%q) err = %v, want invalid_request", raw, err)
+		}
+	}
+}
+
+func TestParamsFromValuesAllowsRepeats(t *testing.T) {
+	vals := url.Values{
+		"resource":  {"https://a.example/", "", "https://b.example/"},
+		"client_id": {"abc"},
+	}
+	p, err := oauth.ParamsFromValues(vals, "resource")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.Values("resource"), []string{"https://a.example/", "https://b.example/"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Values(resource) = %q, want %q", got, want)
+	}
+	if _, err := oauth.ParamsFromValues(url.Values{"client_id": {"a", "b"}}, "resource"); err == nil {
+		t.Fatal("duplicate non-opted-in parameter must be rejected")
 	}
 }
 

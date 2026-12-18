@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -325,11 +326,12 @@ func testAuthCodes(t *testing.T, f Factory) {
 		mustNoErr(t, s.AuthCodes().Create(ctx, want), "create")
 		got, err := s.AuthCodes().Consume(ctx, "h1", ref)
 		mustNoErr(t, err, "consume")
-		if got != (oauth.AuthorizationCode{
+		wantRec := oauth.AuthorizationCode{
 			CodeHash: want.CodeHash, ClientID: want.ClientID, UserID: want.UserID, RedirectURI: want.RedirectURI,
 			Scope: want.Scope, CodeChallenge: want.CodeChallenge, CodeChallengeMethod: want.CodeChallengeMethod, Nonce: want.Nonce,
 			GrantID: want.GrantID, AuthorizationDetails: want.AuthorizationDetails, ExpiresAt: got.ExpiresAt,
-		}) || !got.ExpiresAt.Equal(want.ExpiresAt) {
+		}
+		if !reflect.DeepEqual(got, wantRec) || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("code mismatch\n got: %+v\nwant: %+v", got, want)
 		}
 	})

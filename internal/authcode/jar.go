@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -149,8 +150,25 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 		return oauth.Params{}, bad("request object must not contain request_uri")
 	}
 
-	m := make(map[string]string, len(claims))
+	vals := url.Values{}
 	for name, v := range claims {
+		if name == "resource" {
+			switch r := v.(type) {
+			case string:
+				vals.Add("resource", r)
+			case []any:
+				for _, item := range r {
+					s, ok := item.(string)
+					if !ok {
+						return oauth.Params{}, bad("request object claim resource must contain only strings")
+					}
+					vals.Add("resource", s)
+				}
+			default:
+				return oauth.Params{}, bad("request object claim resource must be a string or array of strings")
+			}
+			continue
+		}
 		// response_mode is a closed-set string (RFC 9207): a non-string claim
 		// (number, bool, null, array or object) is refused before any
 		// stringification branch below could silently coerce it. This must
@@ -162,12 +180,12 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 		}
 		switch val := v.(type) {
 		case string:
-			m[name] = val
+			vals.Set(name, val)
 		case float64:
 			// A JSON number whose integer value is a whole second (e.g.
 			// max_age) is formatted without a fractional part; a fractional
 			// number keeps its digits and is rejected downstream.
-			m[name] = strconv.FormatFloat(val, 'f', -1, 64)
+			vals.Set(name, strconv.FormatFloat(val, 'f', -1, 64))
 		case []any, map[string]any:
 			// authorization_details (RFC 9396 §3) and claims are JSON
 			// structures inside a request object.
@@ -175,7 +193,7 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 			if err != nil {
 				return oauth.Params{}, oauth.ServerError(err)
 			}
-			m[name] = string(raw)
+			vals.Set(name, string(raw))
 		default:
 			// A boolean or null is not a valid string encoding of any
 			// authorization request parameter. max_age and prompt are parsed
@@ -189,8 +207,8 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 			}
 		}
 	}
-	m["client_id"] = c.ID
-	return oauth.ParamsFromMap(m), nil
+	vals.Set("client_id", c.ID)
+	return oauth.ParamsFromValues(vals, "resource")
 }
 
 func checkObjectTimes(claims map[string]any, now time.Time) error {

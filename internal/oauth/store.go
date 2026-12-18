@@ -133,9 +133,9 @@ type AuthorizationCode struct {
 	// code carry it, so a replayed code can revoke them. "" marks a record
 	// that predates grant linking.
 	GrantID string
-	// Audience is the resource indicator the code was authorized for; "" for a
-	// record written before audiences existed.
-	Audience string
+	// Audience is the RFC 8707 resource indicators the code was authorized
+	// for; nil for a record written before audiences existed.
+	Audience []string
 	// AuthorizationDetails is the validated RFC 9396 authorization_details
 	// JSON array the code was authorized for; "" when none was requested.
 	AuthorizationDetails string
@@ -161,9 +161,9 @@ type RefreshToken struct {
 	ClientID string
 	UserID   string
 	Scope    string
-	// Audience is the resource the family is bound to; it never widens on
-	// rotation. "" for a record written before audiences existed.
-	Audience string
+	// Audience is the RFC 8707 resources the family is bound to; it never
+	// widens on rotation. nil for a pre-audience record.
+	Audience []string
 	// DPoPJKT is the RFC 7638 thumbprint of the DPoP proof key a public
 	// client's refresh token is bound to (RFC 9449 §5); "" means unbound.
 	// It is carried unchanged along a rotation family.
@@ -209,9 +209,9 @@ type DeviceCode struct {
 	UserCodeHash   string
 	ClientID       string
 	Scope          string
-	// Audience is the resource indicator requested at the device authorization
-	// request; "" when none was recorded.
-	Audience  string
+	// Audience is the RFC 8707 resources requested at the device authorization
+	// request; nil when none was recorded.
+	Audience  []string
 	Status    string // DevicePending | DeviceApproved | DeviceDenied
 	UserID    string // set when approved
 	ExpiresAt time.Time
@@ -235,8 +235,9 @@ type PushedRequest struct {
 	State         string
 	CodeChallenge string
 	Nonce         string
-	// Audience is the validated resource indicator, "" when none was pushed.
-	Audience string
+	// Audience is the validated RFC 8707 resource indicators, nil when none
+	// was pushed.
+	Audience []string
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
 	// Prompt is the raw, validated prompt value, carried so prompt=none can be

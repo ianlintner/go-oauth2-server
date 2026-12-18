@@ -118,7 +118,7 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	noStore(w)
 
-	p, err := oauth.ParseParams(r.URL.RawQuery)
+	p, err := oauth.ParseParamsWithRepeats(r.URL.RawQuery, "resource")
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -462,8 +462,8 @@ func authRequestID(p oauth.Params, req authcode.AuthRequest) string {
 	if req.Nonce != "" {
 		v.Set("nonce", req.Nonce)
 	}
-	if req.Audience != "" {
-		v.Set("resource", req.Audience)
+	for _, audience := range req.Audience {
+		v.Add("resource", audience)
 	}
 	if req.AuthorizationDetails != "" {
 		v.Set("authorization_details", req.AuthorizationDetails)
@@ -492,7 +492,7 @@ func authRequestID(p oauth.Params, req authcode.AuthRequest) string {
 // reauthParam and consentParam back out of a carried query without disturbing
 // the rest.
 func fromParams(encoded, name string) string {
-	p, err := oauth.ParseParams(encoded)
+	p, err := oauth.ParseParamsWithRepeats(encoded, "resource")
 	if err != nil {
 		return ""
 	}
@@ -514,7 +514,7 @@ func (h *oauthHandlers) consentDone(p oauth.Params, info session.Info, reqID str
 // is ""), never duplicating parameters. Every other recognized authorize
 // parameter is preserved verbatim.
 func replaceParam(encoded, target, value string) string {
-	p, err := oauth.ParseParams(encoded)
+	p, err := oauth.ParseParamsWithRepeats(encoded, "resource")
 	if err != nil {
 		return encoded
 	}
@@ -523,7 +523,11 @@ func replaceParam(encoded, target, value string) string {
 		if name == target {
 			continue
 		}
-		if p.Has(name) {
+		if name == "resource" {
+			for _, rv := range p.Values("resource") {
+				vals.Add("resource", rv)
+			}
+		} else if p.Has(name) {
 			vals.Set(name, p.Get(name))
 		}
 	}
@@ -677,7 +681,13 @@ func canonicalQuery(p oauth.Params) string {
 		if !p.Has(name) {
 			continue
 		}
-		v.Set(name, p.Get(name))
+		if name == "resource" {
+			for _, rv := range p.Values("resource") {
+				v.Add("resource", rv)
+			}
+		} else {
+			v.Set(name, p.Get(name))
+		}
 	}
 	return v.Encode()
 }
@@ -725,7 +735,7 @@ func (h *oauthHandlers) token(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, oauth.InvalidRequest("request body is unreadable or too large"))
 		return
 	}
-	p, err := oauth.ParseParams(string(body))
+	p, err := oauth.ParseParamsWithRepeats(string(body), "resource")
 	if err != nil {
 		h.fail(w, r, err)
 		return

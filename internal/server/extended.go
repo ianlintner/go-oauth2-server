@@ -16,7 +16,7 @@ import (
 // token endpoint does (no query, form content type, one Authorization header,
 // bounded body, duplicate rejection) but leaves client authentication to the
 // service.
-func readFormBody(w http.ResponseWriter, r *http.Request) (oauth.Params, error) {
+func readFormBody(w http.ResponseWriter, r *http.Request, allowedRepeats ...string) (oauth.Params, error) {
 	if r.URL.RawQuery != "" {
 		return oauth.Params{}, oauth.InvalidRequest("request parameters must be in the request body")
 	}
@@ -30,7 +30,7 @@ func readFormBody(w http.ResponseWriter, r *http.Request) (oauth.Params, error) 
 	if err != nil {
 		return oauth.Params{}, oauth.InvalidRequest("request body is unreadable or too large")
 	}
-	return oauth.ParseParams(string(body))
+	return oauth.ParseParamsWithRepeats(string(body), allowedRepeats...)
 }
 
 // ---- POST /oauth/device_authorization (RFC 8628 §3.1) ----
@@ -40,7 +40,7 @@ func (h *oauthHandlers) deviceAuthorization(w http.ResponseWriter, r *http.Reque
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	p, err := readFormBody(w, r)
+	p, err := readFormBody(w, r, "resource")
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -277,7 +277,7 @@ func (h *oauthHandlers) par(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	p, err := readFormBody(w, r)
+	p, err := readFormBody(w, r, "resource")
 	if err != nil {
 		h.fail(w, r, err)
 		return

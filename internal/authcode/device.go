@@ -106,7 +106,7 @@ func (s *Service) AuthorizeDevice(ctx context.Context, authorization string, p o
 	if err != nil {
 		return DeviceAuthorization{}, err
 	}
-	audience, err := s.validateResource(client, p.Get("resource"))
+	audience, err := s.validateResources(client, p.Values("resource"))
 	if err != nil {
 		return DeviceAuthorization{}, err
 	}
@@ -327,7 +327,7 @@ func (s *Service) deviceToken(ctx context.Context, client oauth.Client, p oauth.
 
 	// Resolve the audience before the code is spent, so a refused resource
 	// does not burn an approved authorization.
-	audience, err := s.boundAudience(client, rec.Audience, p.Get("resource"))
+	audience, err := s.boundAudience(client, rec.Audience, p.Values("resource"))
 	if err != nil {
 		return TokenResponse{}, err
 	}

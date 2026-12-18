@@ -228,32 +228,32 @@ func (s *Service) authorizeExchange(ctx context.Context, subject token.VerifiedT
 // inherited.
 func (s *Service) exchangeAudience(client oauth.Client, subject token.VerifiedToken, p oauth.Params) ([]string, error) {
 	var requested []string
-	for _, v := range []string{p.Get("resource"), p.Get("audience")} {
+	for _, v := range append(p.Values("resource"), p.Get("audience")) {
 		if v == "" || containsString(requested, v) {
 			continue
 		}
 		requested = append(requested, v)
 	}
+	inherited := subject.Audience
 	if len(requested) == 0 {
-		// An inherited audience is still a target: the exchanging client's
-		// own registration must permit every one of them.
-		inherited := append([]string(nil), subject.Audience...)
-		for _, v := range inherited {
-			if _, err := s.validateResource(client, v); err != nil {
-				return nil, err
-			}
-		}
-		return inherited, nil
-	}
-	for _, v := range requested {
-		if _, err := s.validateResource(client, v); err != nil {
+		// Inherit the subject's audience, re-checking the caller's permission
+		// for every inherited URI rather than the default audience.
+		validated, err := s.validateResources(client, inherited)
+		if err != nil {
 			return nil, err
 		}
+		return validated, nil
+	}
+	validated, err := s.validateResources(client, requested)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range validated {
 		if !containsString(subject.Audience, v) {
 			return nil, oauth.InvalidTarget("requested audience exceeds the subject token's audience")
 		}
 	}
-	return requested, nil
+	return validated, nil
 }
 
 func containsString(list []string, v string) bool {

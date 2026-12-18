@@ -18,11 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ianlintner/go-oauth2-server/internal/conformance"
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
 	"github.com/ianlintner/go-oauth2-server/internal/mtls"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
@@ -146,6 +146,13 @@ type Config struct {
 	// when true every authorization request must use a signed request
 	// object, whatever the client's own metadata says.
 	RequireSignedRequestObject bool
+
+	// ConformanceMode permits RFC 8707 §2 resource URIs for clients with an
+	// empty Resources allow-list (settled B4). Production stays fail-closed.
+	ConformanceMode bool
+	// ProtectedResources carries the seeded RFC 9728 registry entries whose
+	// allowed_clients ACLs are enforced on a matching resource.
+	ProtectedResources []conformance.ProtectedResource
 }
 
 // Service is the authorization-code engine.
@@ -169,6 +176,9 @@ type Service struct {
 
 	rarTypes      []string
 	requireSigned bool
+
+	conformanceMode    bool
+	protectedResources []conformance.ProtectedResource
 
 	// failures rate-limits failed device user-code entry per signed-in user.
 	failures failureLimiter
@@ -206,6 +216,8 @@ func New(cfg Config) (*Service, error) {
 		tokenEndpoint:      cfg.TokenEndpoint,
 		rarTypes:           supportedRARTypes(cfg.AuthorizationDetailsTypes),
 		requireSigned:      cfg.RequireSignedRequestObject,
+		conformanceMode:    cfg.ConformanceMode,
+		protectedResources: cfg.ProtectedResources,
 	}
 	if s.maxDelegationDepth <= 0 {
 		s.maxDelegationDepth = DefaultMaxDelegationDepth
@@ -251,8 +263,8 @@ type AuthRequest struct {
 	State         string
 	Scope         string
 	CodeChallenge string
-	Nonce         string // OIDC nonce, echoed in the id_token
-	Audience      string // validated RFC 8707 resource, "" when none was requested
+	Nonce         string   // OIDC nonce, echoed in the id_token
+	Audience      []string // validated RFC 8707 resources, nil when none was requested
 	// AuthorizationDetails is the validated RFC 9396 JSON array, "" if none.
 	AuthorizationDetails string
 	// SessionID is the stored id of the login session this authorization was
@@ -408,7 +420,7 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	if err != nil {
 		return AuthRequest{}, err
 	}
-	audience, err := s.validateResource(c, p.Get("resource"))
+	audience, err := s.validateResources(c, p.Values("resource"))
 	if err != nil {
 		return AuthRequest{}, err
 	}
@@ -746,7 +758,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	}
 	// RFC 8707 §2.2: a resource named at the token request must be the one the
 	// code was authorized for; the audience never widens at redemption.
-	audience, err := s.boundAudience(client, rec.Audience, p.Get("resource"))
+	audience, err := s.boundAudience(client, rec.Audience, p.Values("resource"))
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -861,7 +873,7 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	}
 	// The subject of a machine-to-machine token is the client itself (RFC 9068
 	// §2.2); no refresh token is issued for this grant.
-	audience, err := s.validateResource(client, p.Get("resource"))
+	audience, err := s.validateResources(client, p.Values("resource"))
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -931,7 +943,7 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 
 	// The audience is fixed when the family is created and never widens: a
 	// refresh request may repeat it or omit it, nothing else (RFC 8707 §2.2).
-	audience, err := s.boundAudience(client, rec.Audience, p.Get("resource"))
+	audience, err := s.boundAudience(client, rec.Audience, p.Values("resource"))
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -988,7 +1000,7 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 // When the Service has a token.Service it uses it for signed RFC 9068 access
 // tokens; otherwise it falls back to the legacy opaque placeholder so the
 // pre-lifecycle contract tests keep passing.
-func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope, audience, details string, withRefresh bool, grantID, familyID, jti string, familyStart time.Time, delegated bool) (TokenResponse, error) {
+func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope string, audience []string, details string, withRefresh bool, grantID, familyID, jti string, familyStart time.Time, delegated bool) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
 	if details != "" {
 		resp.AuthorizationDetails = json.RawMessage(details)
@@ -1006,7 +1018,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 			return TokenResponse{}, err
 		}
 		jkt := oauth.DPoPKey(ctx)
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: []string{audience}, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: audience, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -1039,7 +1051,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 // oauth.RevokeGrant) reaches it by that id. familyStart, when non-zero, is the
 // family's creation time and caps the token's lifetime; zero starts the cap at
 // issuance. details carries the validated RFC 9396 authorization_details JSON.
-func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope, audience, details, grantID, familyID string, familyStart time.Time) (string, error) {
+func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope string, audience []string, details, grantID, familyID string, familyStart time.Time) (string, error) {
 	raw, err := s.rnd.Bytes(tokenBytes)
 	if err != nil {
 		return "", oauth.ServerError(err)
@@ -1396,53 +1408,12 @@ func validateScope(c oauth.Client, scope string) (string, error) {
 	return scope, nil
 }
 
-// validateResource resolves the RFC 8707 resource indicator of a request to
-// the audience of the access token. An omitted resource yields the issuer
-// itself (the server's own resource endpoints), so a token never leaves
-// without an audience. A resource must be an absolute URI without a fragment
-// (RFC 8707 §2) and must be the issuer or one the client is registered for;
-// anything else is refused with invalid_target, never accepted and ignored.
-// Only one resource per request is supported: a repeated parameter is already
-// refused as a duplicate.
-func (s *Service) validateResource(c oauth.Client, resource string) (string, error) {
-	if resource == "" {
-		return s.defaultAudience(), nil
-	}
-	u, err := url.Parse(resource)
-	if err != nil || !u.IsAbs() || u.Host == "" && u.Opaque == "" || u.Fragment != "" || strings.Contains(resource, "#") {
-		return "", oauth.InvalidTarget("resource must be an absolute URI without a fragment")
-	}
-	if resource == s.defaultAudience() && resource != "" {
-		return resource, nil
-	}
-	if !slices.Contains(c.Resources, resource) {
-		return "", oauth.InvalidTarget("resource is not permitted for this client")
-	}
-	return resource, nil
-}
-
-// boundAudience returns the audience an artifact that outlives its request (an
-// authorization code, a refresh family or a device authorization) was bound
-// to. A resource repeated on the later request must equal it (RFC 8707 §2.2);
-// a different one is invalid_target, never merged. A record written before
-// audiences existed carries none and gets the default. A client's
-// registration is re-checked so a revoked resource stops working at once.
-func (s *Service) boundAudience(c oauth.Client, bound, requested string) (string, error) {
-	if bound == "" {
-		return s.validateResource(c, requested)
-	}
-	if requested != "" && requested != bound {
-		return "", oauth.InvalidTarget("resource differs from the one originally granted")
-	}
-	if bound != s.defaultAudience() && !slices.Contains(c.Resources, bound) {
-		return "", oauth.InvalidTarget("resource is no longer permitted for this client")
-	}
-	return bound, nil
-}
-
 // defaultAudience is the audience of a token requested without a resource:
 // the issuer, which is also what /oauth/userinfo requires.
 func (s *Service) defaultAudience() string {
+	if s.issuer != "" {
+		return s.issuer
+	}
 	if s.tokens == nil {
 		return ""
 	}

@@ -211,6 +211,8 @@ func Run(ctx context.Context, opts Options) error {
 
 		AuthorizationDetailsTypes:  cfg.AuthorizationDetailsTypes,
 		RequireSignedRequestObject: cfg.RequireSignedRequestObject,
+		ConformanceMode:            cfg.ConformanceMode,
+		ProtectedResources:         protectedResources,
 	})
 	if err != nil {
 		closeListener()
