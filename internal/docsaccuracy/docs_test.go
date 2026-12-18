@@ -68,7 +68,8 @@ func TestREADMEClaimsImplementedExtensionsAndMountedRoutes(t *testing.T) {
 
 func TestHardeningDocsCoverRotationAndDeferrals(t *testing.T) {
 	const path = "docs/hardening.md"
-	requireContains(t, path, readRepoFile(t, path),
+	body := readRepoFile(t, path)
+	requireContains(t, path, body,
 		"RFC 9207", "form_post", "Cache-Control: public, max-age=300",
 		"RSA-3072", "2048-bit", "v1 JSON keyring", "oauth2-server rotate-key",
 		"POST /conformance/rotate-signing-key", "key-rotation", "36/42", "22/22", "18/18",
@@ -77,6 +78,12 @@ func TestHardeningDocsCoverRotationAndDeferrals(t *testing.T) {
 		"cross-jwt-confusion", "refresh-and-id-token-not-bearer",
 		"kid-unique-across-rotation", "new-tokens-use-new-kid",
 		"old-key-published-during-grace", "old-key-retired-after-grace")
+	// The rotation and rsa-3072-default scenarios are SHOULD-level evidence,
+	// not part of the 18-element MUST/MUST NOT set at d033aeb.
+	requireNotContains(t, path, body,
+		"cover **18/18 MUST/MUST NOT**",
+		"18/18 pass includes all four",
+		"including all 18/18 MUST/MUST NOT Go")
 }
 
 func TestExtendedGrantsDocsSayJARAndRARAreImplemented(t *testing.T) {
@@ -165,7 +172,7 @@ func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
 func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations]",
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
 		"deviations: []",
 		"All 15 stable",
 		"9 persistence/* drafts",
@@ -199,6 +206,43 @@ func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	)
 	requireNotContains(t, "docs/operations-postgres-observability.md", observability,
 		"no stable `operations` profile", "does not claim that profile",
+	)
+}
+
+func TestHardeningClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
+	manifest := readRepoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
+		"42 executed", "22 `stable`", "36/42", "22/22", "18/18", "6 deferred",
+		"10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"kid-unique-across-rotation", "old-key-published-during-grace", "new-tokens-use-new-kid",
+		"old-key-retired-after-grace",
+		"hardening.key-strength."+"rsa-3072-default", "refresh-and-id-token-not-bearer",
+		"level: SHOULD", "draft/SHOULD passes are evidence, not MUST-stable",
+	)
+	requireNotContains(t, "conformance.yaml", manifest,
+		"including all 18/18 MUST/MUST NOT Go", "18/18 pass includes all four")
+
+	doc := readRepoFile(t, "docs/hardening.md")
+	requireContains(t, "docs/hardening.md", doc,
+		"Pinned contract: `d033aeb`", "claimed", "42 executed", "22 stable",
+		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
+		"prefer-ec-eddsa", "pq-default-server-created", "cross-jwt-confusion",
+		"kid-unique-across-rotation", "new-tokens-use-new-kid",
+		"old-key-published-during-grace", "old-key-retired-after-grace",
+		"CONFORMANCE_PROFILE=hardening", "CONFORMANCE_REPORT_PATH",
+		"jq -e", "go test -race",
+		"level: SHOULD", "8 remaining\nMUST/MUST NOT",
+		"evidence only, not MUST-stable coverage",
+	)
+	requireNotContains(t, "docs/hardening.md", doc,
+		"cover **18/18 MUST/MUST NOT**", "18/18 pass includes all four")
+	readme := readRepoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening",
+		"docs/hardening.md", "22 stable", "10/18", "V-10",
 	)
 }
 

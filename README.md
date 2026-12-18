@@ -2,7 +2,7 @@
 
 Go port of [`rust-oauth2-server`](https://github.com/ianlintner/rust-oauth2-server), developed against the shared cross-language conformance fixtures used by [`typescript-oauth2-server`](https://github.com/ianlintner/typescript-oauth2-server).
 
-**Status:** claimed conformance profiles: core, token-lifecycle, oidc-basic, extended-grants, sender-constrained and operations (15 stable scenarios at the pin); staged OAuth implementation with PostgreSQL storage and opt-in HTTP telemetry; see [`docs/operations-postgres-observability.md`](docs/operations-postgres-observability.md) for limits. Not production-ready and not a claim of full server parity.
+**Status:** claimed conformance profiles: core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening (22 stable hardening scenarios at the pin); staged OAuth implementation with PostgreSQL storage and opt-in HTTP telemetry; see [`docs/operations-postgres-observability.md`](docs/operations-postgres-observability.md) for limits. See [`docs/hardening.md`](docs/hardening.md) for the honest claim scope: 22 stable hardening scenarios at `d033aeb` and a 10/18 contract MUST-stable denominator, with 100% (18/18) MUST-stable re-certification reserved for `V-10` after `C-V1-PROMOTE-C`. Not production-ready and not a claim of full server parity.
 
 ## What is implemented
 
@@ -33,14 +33,16 @@ Access tokens and ID tokens are signed RS256 only; JWKS advertises `RS256` and d
 
 ## Conformance contract
 
-The shared contract repo `ianlintner/oauth2-conformance` is pinned by commit in [`conformance-contract.yaml`](conformance-contract.yaml); [`conformance.yaml`](conformance.yaml) records the currently claimed profiles (`core`, `token-lifecycle`, `oidc-basic`, `extended-grants`, `sender-constrained` and `operations`) and its own `contract:` pin. The two pins name the same commit: this repository pins contract `d033aeb` in both files, and CI checks that revision out and runs its published runner. The contract is not vendored.
+The shared contract repo `ianlintner/oauth2-conformance` is pinned by commit in [`conformance-contract.yaml`](conformance-contract.yaml); [`conformance.yaml`](conformance.yaml) records the currently claimed profiles (`core`, `token-lifecycle`, `oidc-basic`, `extended-grants`, `sender-constrained`, `operations` and `hardening`) and its own `contract:` pin. The two pins name the same commit: this repository pins contract `d033aeb` in both files, and CI checks that revision out and runs its published runner. The contract is not vendored.
 
 `CONFORMANCE_PROFILE=operations scripts/conformance-run.sh .contract` runs the full 27-scenario `scenarios/operations/` tree from the pinned contract (no allowlist), with [`conformance/sut-config.operations.yaml`](conformance/sut-config.operations.yaml) supplied as the runner's `--sut-config`. All 15 stable scenarios pass; the 12 drafts are reported by the runner (2 pass, 10 DEFER) and do not fail the run. Draft gaps: 9 `persistence/*` scenarios need a shared durable store in conformance mode (deferred to the proposed epic G-OPS-PERSIST) and `post-login-redirect-validated` needs a binding for the contract's unbound `unsafe_return_to` variable. Operations owns `--sut-config` and therefore runs in its own CI step, never sharing a run with the mTLS or logout opt-ins.
+
+`CONFORMANCE_PROFILE=hardening CONFORMANCE_REPORT_PATH="$TMPDIR/hardening-report.json" scripts/conformance-run.sh .contract` runs the claimed `hardening` profile: 42 executed scenarios (38 files under `scenarios/hardening/` plus 4 cross-directory members), 36 pass / 0 fail / 6 deferred with all 22/22 `stable` passing at `d033aeb`. The 6 deferrals are 3 intentional deferrals (`prefer-ec-eddsa` to G-ALG, `pq-default-server-created` to G-PQ, `cross-jwt-confusion` to `C-V1-PROMOTE-C`) and 3 upstream draft JWKS assertion bugs tracked in `C-V1-PROMOTE-C`; all 4 rotation behaviors are enforced in Go CI tests. Passing drafts — including the 4 `hardening.jwks.*` rotation scenarios and `rsa-3072-default`, all `level: SHOULD` — are evidence, not a MUST-stable claim: only 10/18 (56%) of hardening MUST/MUST NOT requirements have `stable` scenarios at this pin, and all 10 of those pass; the other 8 MUST/MUST NOT requirements have only draft or reference-deviation scenarios. Full 18/18 MUST-stable re-certification is reserved for `V-10` after `C-V1-PROMOTE-C`. See [`docs/hardening.md`](docs/hardening.md) for the exact report check with `jq -e`.
 
 - [`scripts/contract-selftest.sh`](scripts/contract-selftest.sh) is an SUT-free self-test of the runner (known match exits 0, known mismatches exit 1).
 - [`scripts/conformance-run.sh`](scripts/conformance-run.sh) starts this server (or the Rust reference) in conformance mode and runs the profiles currently claimed in `conformance.yaml` plus supplementary scenarios in [`conformance/scenarios`](conformance/scenarios).
 
-The runner distinguishes stable passing scenarios from deferred draft scenarios. The `operations` claim covers the 15 stable scenarios at the pin only; a passing run is not complete standards compliance.
+The runner distinguishes stable passing scenarios from deferred draft scenarios. The `operations` claim covers the 15 stable scenarios at the pin only; the `hardening` claim covers its 22 stable scenarios (of 42 executed) with a 10/18 contract MUST-stable denominator. A passing run is not complete standards compliance.
 
 ### OIDC session semantics
 
