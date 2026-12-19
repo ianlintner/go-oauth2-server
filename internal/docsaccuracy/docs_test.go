@@ -172,7 +172,7 @@ func TestOIDCSessionDocsRecordSessionSemantics(t *testing.T) {
 func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]",
 		"deviations: []",
 		"All 15 stable",
 		"9 persistence/* drafts",
@@ -212,7 +212,7 @@ func TestOperationsClaimUsesFullTreeAndHonestDraftGaps(t *testing.T) {
 func TestHardeningClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
 	manifest := readRepoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]",
 		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
 		"42 executed", "22 `stable`", "36/42", "22/22", "18/18", "6 deferred",
 		"10/18", "V-10", "C-V1-PROMOTE-C",
@@ -241,9 +241,57 @@ func TestHardeningClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
 		"cover **18/18 MUST/MUST NOT**", "18/18 pass includes all four")
 	readme := readRepoFile(t, "README.md")
 	requireContains(t, "README.md", readme,
-		"core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening",
+		"core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening, and resource",
 		"docs/hardening.md", "22 stable", "10/18", "V-10",
 	)
+}
+
+// TestResourceClaimRecordsMeasuredCountsAndDenominator guards the B3 two-stage
+// claim: the resource profile is claimed only with the honest MUST-stable
+// denominator recorded in conformance.yaml, docs/resource.md and README.md.
+func TestResourceClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
+	manifest := readRepoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]",
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
+		"35 executed", "34/35", "0 fail", "1 deferred",
+		"client-credentials-invalid-target-unregistered", "18/18", "10/15", "66.7%",
+		"V-10", "C-V1-PROMOTE-C", "docs/resource.md",
+		"protected-resource-registry", "fail-closed", "OAUTH2_CONFORMANCE_MODE=1",
+		"empty allow-list", "allowed_clients list is enforced", "no such ACL check",
+	)
+	requireNotContains(t, "conformance.yaml", manifest,
+		"while still requiring", "non-empty c.Resources", "every resource must satisfy",
+	)
+
+	doc := readRepoFile(t, "docs/resource.md")
+	requireContains(t, "docs/resource.md", doc,
+		"Pinned contract: `d033aeb`", "claimed", "two-stage",
+		"35 executed", "34/35", "18/18", "1 deferred",
+		"client-credentials-invalid-target-unregistered", "10/15", "66.7%",
+		"V-10", "C-V1-PROMOTE-C", "CONFORMANCE_PROFILE=resource", "jq -e",
+		"RFC 9728", "RFC 9701", "RFC 8707", "RFC 9470",
+		"fail-closed", "OAUTH2_CONFORMANCE_MODE=1", "protected-resource-registry",
+		"empty", "If a matching `protected_resources[]` entry exists",
+		"enforced in both modes", "no such ACL check",
+	)
+	requireNotContains(t, "docs/resource.md", doc,
+		"must still be non-empty", "every resource must satisfy",
+	)
+
+	readme := readRepoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"docs/resource.md", "CONFORMANCE_PROFILE=resource",
+		"18 stable", "10/15", "66.7%", "V-10", "C-V1-PROMOTE-C",
+	)
+	requireNotContains(t, "README.md", readme,
+		"`acr`/`acr_values` are not supported yet",
+	)
+	oidc := readRepoFile(t, "docs/oidc-session.md")
+	requireNotContains(t, "docs/oidc-session.md", oidc,
+		"Not supported yet", "not this epic",
+	)
+	requireContains(t, "docs/oidc-session.md", oidc, "docs/resource.md")
 }
 
 func TestDocsClaimsMatchImplementation(t *testing.T) {
@@ -259,9 +307,25 @@ func TestDocsClaimsMatchImplementation(t *testing.T) {
 			t.Errorf("discovery no longer advertises %s; docs claim would be stale", field)
 		}
 	}
-	for _, file := range []string{"internal/authcode/jar.go", "internal/authcode/rar.go", "internal/authcode/jwtbearer.go", "internal/authcode/client_secret_jwt.go"} {
+	for _, file := range []string{
+		"internal/authcode/jar.go", "internal/authcode/rar.go", "internal/authcode/jwtbearer.go",
+		"internal/authcode/client_secret_jwt.go", "internal/server/protected_resource.go",
+		"internal/token/introspect_jwt.go", "internal/authcode/resource.go",
+		"internal/authcode/stepup.go", "internal/server/conformance_stepup.go",
+	} {
 		if _, err := os.Stat(filepath.Join(repoRoot, file)); err != nil {
 			t.Errorf("implementation file %s missing; docs claim would be stale: %v", file, err)
+		}
+	}
+	protected := readRepoFile(t, "internal/server/protected_resource.go")
+	for _, route := range []string{"/.well-known/oauth-protected-resource", "/conformance/protected"} {
+		if !strings.Contains(server, route) && !strings.Contains(protected, route) {
+			t.Errorf("server no longer mounts %s; docs/resource.md claim would be stale", route)
+		}
+	}
+	for _, field := range []string{"introspection_signing_alg_values_supported", "acr_values_supported"} {
+		if !strings.Contains(discovery, field) {
+			t.Errorf("discovery no longer advertises %s; docs/resource.md claim would be stale", field)
 		}
 	}
 }

@@ -87,5 +87,26 @@ contract: d033aeb5e9c000a143511317d9306d419a8252a3
 # of hardening MUST/MUST NOT requirements have `stable` scenarios at d033aeb.
 # This two-stage claim reserves 100% (18/18) MUST-stable re-certification for
 # V-10 after C-V1-PROMOTE-C promotes the remaining drafts. See docs/hardening.md.
+# resource (v0.8): claimed at this pin under the settled two-stage policy
+# (B3 Option B). `--profile resource` selects 35 executed scenarios. The live
+# runner reports 34/35 pass, 0 fail, 1 deferred, verdict=pass; all 18/18
+# `stable` scenarios pass. The single deferred is
+# resource.indicators.client-credentials-invalid-target-unregistered, pending
+# upstream B2 reconciliation of §7.11 with examples/seed.yaml; the SUT does NOT
+# advertise protected-resource-registry. Passing 8/8 reference-deviation and
+# 8/9 draft scenarios are evidence only, NOT MUST-stable coverage. Honest
+# contract denominator: only 10/15 (66.7%) of resource MUST requirements have
+# a `stable` scenario at d033aeb. The 5 remaining MUST requirements
+# (RFC9728-3.1-path-insertion draft; RFC9701-4-caller-authentication-required,
+# RFC9701-5-inactive-minimal, RFC9701-5-signed-verifiable and
+# RFC9701-3-rs-audience-scoping reference-deviation) await promotion in
+# C-V1-PROMOTE-C. In production the audience is fail-closed to issuer-only when
+# len(c.Resources) == 0 (no new production flag); conformance mode accepts
+# open-URI resources under OAUTH2_CONFORMANCE_MODE=1 even for a client with an
+# empty allow-list (the contract seed clients carry none). Where a matching
+# protected_resources[] entry exists, its allowed_clients list is enforced in
+# both modes; an unregistered URI has no such ACL check.
+# >=90% MUST-stable re-certification is reserved for V-10 after C-V1-PROMOTE-C.
+# See docs/resource.md for RFC 8707/9728/9701/9470 semantics and boundaries.
 deviations: []
-profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]
+profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]

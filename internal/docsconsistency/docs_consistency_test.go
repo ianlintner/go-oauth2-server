@@ -102,7 +102,7 @@ func TestReadmeListsMountedRoutes(t *testing.T) {
 func TestHardeningClaimIsConsistentAcrossDocs(t *testing.T) {
 	manifest := repoFile(t, "conformance.yaml")
 	requireContains(t, "conformance.yaml", manifest,
-		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening]",
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]",
 		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
 		"42 executed", "22 `stable`", "38 files", "4 cross-directory",
 		"36/42", "22/22", "18/18", "6 deferred", "10/18", "V-10", "C-V1-PROMOTE-C",
@@ -126,7 +126,7 @@ func TestHardeningClaimIsConsistentAcrossDocs(t *testing.T) {
 
 	readme := repoFile(t, "README.md")
 	requireContains(t, "README.md", readme,
-		"operations and hardening", "docs/hardening.md", "22 stable", "10/18", "V-10",
+		"operations and hardening, and resource", "docs/hardening.md", "22 stable", "10/18", "V-10",
 		"all `level: SHOULD`", "other 8 MUST/MUST NOT requirements",
 	)
 	requireNotContains(t, "README.md", readme, "39/42", "all 18/18 MUST/MUST NOT Go")
@@ -172,4 +172,42 @@ func TestConformancePinClaimsMatchSources(t *testing.T) {
 		"Pinned contract: `d033aeb`",
 		"`oidc-basic.prompt.max-age-and-auth-time`",
 	)
+}
+
+// TestResourceClaimIsConsistentAcrossDocs ties the B3 two-stage resource claim
+// to the measured live run, the honest MUST-stable denominator, and code facts.
+func TestResourceClaimIsConsistentAcrossDocs(t *testing.T) {
+	manifest := repoFile(t, "conformance.yaml")
+	requireContains(t, "conformance.yaml", manifest,
+		"profiles: [core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations, hardening, resource]",
+		"d033aeb5e9c000a143511317d9306d419a8252a3", "deviations: []",
+		"35 executed", "34/35", "0 fail", "1 deferred", "18/18", "10/15", "66.7%",
+		"client-credentials-invalid-target-unregistered", "V-10", "C-V1-PROMOTE-C",
+		"fail-closed", "OAUTH2_CONFORMANCE_MODE=1", "docs/resource.md",
+		"empty allow-list", "allowed_clients list is enforced", "no such ACL check",
+	)
+	requireNotContains(t, "conformance.yaml", manifest,
+		"claims 100%", "35/35", "non-empty c.Resources")
+
+	doc := repoFile(t, "docs/resource.md")
+	requireContains(t, "docs/resource.md", doc,
+		"Pinned contract: `d033aeb`", "claimed", "35 executed", "34/35", "18/18",
+		"1 deferred", "10/15", "66.7%", "V-10", "C-V1-PROMOTE-C",
+		"CONFORMANCE_PROFILE=resource", "jq -e", "fail-closed",
+		"OAUTH2_CONFORMANCE_MODE=1", "protected-resource-registry",
+		"empty", "enforced in both modes", "no such ACL check",
+	)
+	requireNotContains(t, "docs/resource.md", doc,
+		"must still be non-empty", "every resource must satisfy")
+
+	readme := repoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"docs/resource.md", "CONFORMANCE_PROFILE=resource", "18 stable",
+		"10/15", "66.7%", "V-10", "C-V1-PROMOTE-C",
+	)
+	requireNotContains(t, "README.md", readme,
+		"`acr`/`acr_values` are not supported yet", "35/35")
+	oidc := repoFile(t, "docs/oidc-session.md")
+	requireNotContains(t, "docs/oidc-session.md", oidc, "Not supported yet", "not this epic")
+	requireContains(t, "docs/oidc-session.md", oidc, "docs/resource.md")
 }
