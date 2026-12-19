@@ -367,15 +367,30 @@ func (r *sessionRepo) RevokeAllForUser(ctx context.Context, username string, now
 	return err
 }
 
-// LatestStepUpForUser returns acr/auth_time of username's latest live session, ok=false when none.
-func (r *sessionRepo) LatestStepUpForUser(ctx context.Context, username string, now time.Time) (string, time.Time, bool, error) {
-	var acr string
-	var authTime int64
-	err := r.db.QueryRowContext(ctx, `SELECT acr, auth_time FROM sessions WHERE username = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY auth_time DESC LIMIT 1`, username, nanos(now)).Scan(&acr, &authTime)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+// LatestStepUpForUser returns acr/auth_time of username's highest-assurance live
+// session, ok=false when no live session records a listed acr.
+func (r *sessionRepo) LatestStepUpForUser(ctx context.Context, username string, acrLevels []string, now time.Time) (string, time.Time, bool, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT acr, auth_time FROM sessions WHERE username = ? AND revoked_at IS NULL AND expires_at > ?`, username, nanos(now))
+	if err != nil {
 		return "", time.Time{}, false, err
 	}
-	return acr, fromNanosOrZero(authTime), err == nil, nil
+	defer rows.Close()
+	bestRank := -1
+	acr, authTime := "", time.Time{}
+	for rows.Next() {
+		var a string
+		var at int64
+		if err := rows.Scan(&a, &at); err != nil {
+			return "", time.Time{}, false, err
+		}
+		if n := oauth.ACRRank(acrLevels, a); n >= 0 && (n > bestRank || (n == bestRank && fromNanosOrZero(at).After(authTime))) {
+			bestRank, acr, authTime = n, a, fromNanosOrZero(at)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", time.Time{}, false, err
+	}
+	return acr, authTime, bestRank >= 0, nil
 }
 
 // --- authorization codes ---
@@ -383,10 +398,7 @@ func (r *sessionRepo) LatestStepUpForUser(ctx context.Context, username string, 
 type authCodeRepo struct{ db execer }
 
 func (r *authCodeRepo) Create(ctx context.Context, c oauth.AuthorizationCode) error {
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO auth_codes (code_hash, client_id, user_id, redirect_uri, scope,
-		                         code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO auth_codes (code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.CodeHash, c.ClientID, c.UserID, c.RedirectURI, c.Scope,
 		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, encodeAudience(c.Audience), c.GrantID, c.AuthorizationDetails, c.SessionID, nanosOrZero(c.AuthTime), c.ACR, nanos(c.ExpiresAt))
 	return createErr(err)
@@ -401,11 +413,7 @@ func (r *authCodeRepo) Consume(ctx context.Context, codeHash string, now time.Ti
 		expires   int64
 		authTimes int64
 	)
-	err := r.db.QueryRowContext(ctx,
-		`UPDATE auth_codes SET consumed_at = ?
-		 WHERE code_hash = ? AND consumed_at IS NULL
-		 RETURNING code_hash, client_id, user_id, redirect_uri, scope,
-		           code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at`,
+	err := r.db.QueryRowContext(ctx, `UPDATE auth_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL RETURNING code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at`,
 		nanos(now), codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
 			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, audienceScanner{&c.Audience}, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &c.ACR, &expires)
@@ -428,10 +436,7 @@ func (r *authCodeRepo) GetByHash(ctx context.Context, codeHash string) (oauth.Au
 		expires   int64
 		authTimes int64
 	)
-	err := r.db.QueryRowContext(ctx,
-		`SELECT code_hash, client_id, user_id, redirect_uri, scope,
-		        code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at
-		 FROM auth_codes WHERE code_hash = ?`, codeHash).
+	err := r.db.QueryRowContext(ctx, `SELECT code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, acr, expires_at FROM auth_codes WHERE code_hash = ?`, codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
 			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, audienceScanner{&c.Audience}, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &c.ACR, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -469,9 +474,7 @@ func missOrConsumed(ctx context.Context, db execer, query, key string) error {
 type refreshRepo struct{ db execer }
 
 func (r *refreshRepo) Create(ctx context.Context, t oauth.RefreshToken) error {
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := r.db.ExecContext(ctx, `INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, encodeAudience(t.Audience), t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt), t.ACR, nanosOrZero(t.AuthTime))
 	return createErr(err)
 }
@@ -485,9 +488,7 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 		t                            oauth.RefreshToken
 		expires, familyCreated, auth int64
 	)
-	err := r.db.QueryRowContext(ctx,
-		`SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time
-		 FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
+	err := r.db.QueryRowContext(ctx, `SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
 		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated, &t.ACR, &auth)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, oauth.ErrNotFound

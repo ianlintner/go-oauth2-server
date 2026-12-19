@@ -1000,23 +1000,23 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 		grantID = rotated.FamilyID
 	}
 	// The replacement access token keeps the resource owner's step-up context
-	// (RFC 9470 §2). A refresh token snapshots the acr/auth_time recorded on
-	// its family at issuance, but a later step-up re-authentication raises the
-	// owner's current assurance level; a rotation that reused only the snapshot
-	// would keep minting tokens at the pre-step-up (lower) acr indefinitely.
-	// So re-derive the owner's current step-up context from their most recent
-	// live session: when a live session exists it is authoritative (its acr and
-	// auth_time are at least as fresh as the family's), and when none is live
-	// (logged out, revoked, or a family that predates sessions) the family's
-	// recorded context is preserved unchanged. A live session with an empty acr
-	// (a production login that never named one) must not erase a recorded acr,
-	// so its empty acr falls back to the family's recorded value.
+	// (RFC 9470 §2) and never weakens it. A refresh token snapshots the
+	// acr/auth_time recorded on its family at issuance, but a later step-up
+	// re-authentication raises the owner's assurance; a rotation that reused
+	// only the snapshot would keep minting tokens at the pre-step-up (lower)
+	// acr indefinitely. So re-derive the owner's *current* step-up context
+	// from the highest-assurance live session, and adopt it only when it is a
+	// strict upgrade over the family's recorded acr — a newer-live session at a
+	// *lower* acr (e.g. a second device logged in at basic after a silver step
+	// up) must never downgrade the family. When no live session records a listed
+	// acr (logged out, revoked, predates sessions, or a production login that
+	// never named one) the family's recorded context is preserved unchanged.
 	acr, authTime := rec.ACR, rec.AuthTime
 	if rec.UserID != "" {
 		if u, err := s.store.Users().GetByID(ctx, rec.UserID); err == nil {
-			if liveACR, liveAuthTime, ok, err := s.store.Sessions().LatestStepUpForUser(ctx, u.Username, s.clock.Now()); err != nil {
+			if liveACR, liveAuthTime, ok, err := s.store.Sessions().LatestStepUpForUser(ctx, u.Username, u.ACRLevels, s.clock.Now()); err != nil {
 				return TokenResponse{}, oauth.ServerError(err)
-			} else if ok && (liveACR != "" || rec.ACR == "") {
+			} else if ok && oauth.ACRRank(u.ACRLevels, liveACR) > oauth.ACRRank(u.ACRLevels, rec.ACR) {
 				acr, authTime = liveACR, liveAuthTime
 			}
 		} else if !errors.Is(err, oauth.ErrNotFound) {

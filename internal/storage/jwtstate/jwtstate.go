@@ -46,10 +46,11 @@ func GetUserBy(ctx context.Context, db DB, column, value string) (oauth.User, er
 	var (
 		u      oauth.User
 		scopes string
+		acrs   string
 	)
 	err := db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, email, scopes FROM users WHERE `+column+` = ?`, value).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Email, &scopes)
+		`SELECT id, username, password_hash, email, scopes, acr_levels FROM users WHERE `+column+` = ?`, value).
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Email, &scopes, &acrs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.User{}, oauth.ErrNotFound
 	}
@@ -57,6 +58,9 @@ func GetUserBy(ctx context.Context, db DB, column, value string) (oauth.User, er
 		return oauth.User{}, err
 	}
 	if u.Scopes, err = decode(scopes); err != nil {
+		return oauth.User{}, err
+	}
+	if u.ACRLevels, err = decode(acrs); err != nil {
 		return oauth.User{}, err
 	}
 	return u, nil

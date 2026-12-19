@@ -252,3 +252,18 @@ func AsError(err error) *Error {
 	}
 	return ServerError(err)
 }
+
+// ACRRank returns acr's assurance position in acrLevels (lowest listed = 0,
+// higher = stronger), or -1 when acr is empty or unlisted. A step-up refresh
+// keeps the highest-ranked live session rather than the newest.
+func ACRRank(acrLevels []string, acr string) int {
+	if acr == "" {
+		return -1
+	}
+	for i, lvl := range acrLevels {
+		if lvl == acr {
+			return i
+		}
+	}
+	return -1
+}

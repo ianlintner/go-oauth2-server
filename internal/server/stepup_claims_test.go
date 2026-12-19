@@ -372,6 +372,24 @@ func TestStepUpRefreshPreservesContextWithoutLiveSession(t *testing.T) {
 	}
 }
 
+// A later re-login at a *lower* listed acr on another device must not downgrade
+// an existing higher-assurance family: the silver session is still live, so the
+// rotation must keep silver (never weaken to basic via "newest session wins").
+func TestStepUpRefreshDoesNotDowngradeOnLowerReorder(t *testing.T) {
+	e := newStepupEnv(t, true)
+	ctx := context.Background()
+	firstAuth := e.clock.t
+	_, _, rt := e.mintAt(t, acrSilver)
+	e.clock.t = firstAuth.Add(time.Hour)
+	if rec := e.login(t, acrBasic); rec.Code >= 400 {
+		t.Fatalf("lower-acr re-login = %d %q", rec.Code, rec.Body.String())
+	}
+	vt, err := e.tokens.VerifyAccessToken(ctx, refreshBody(e, t, rt))
+	if err != nil || vt.ACR != acrSilver || !vt.AuthTime.Equal(firstAuth) {
+		t.Fatalf("rotated token acr=%q auth_time=%v err=%v, want %q @ %v (no downgrade)", vt.ACR, vt.AuthTime, err, acrSilver, firstAuth)
+	}
+}
+
 func TestParseACRValues(t *testing.T) {
 	cases := []struct {
 		in, want string

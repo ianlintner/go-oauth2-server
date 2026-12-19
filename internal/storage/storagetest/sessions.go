@@ -145,4 +145,44 @@ func testSessions(t *testing.T, f Factory) {
 			t.Fatal("another user's session must survive")
 		}
 	})
+
+	t.Run("latest step-up picks highest assurance, not newest", func(t *testing.T) {
+		s := newStore(t, f)
+		acrLevels := []string{"urn:example:acr:basic", "urn:mace:incommon:iap:silver"}
+		mk := func(id, acr string, at time.Time) {
+			mustNoErr(t, s.Sessions().Create(ctx, oauth.Session{ID: id, Username: "alice", PublicID: "public-" + id, ExpiresAt: ref.Add(8 * time.Hour), AuthTime: at, ACR: acr}), "create "+id)
+		}
+		// No live session records a listed acr -> ok=false.
+		acr, _, ok, err := s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
+		mustNoErr(t, err, "empty")
+		if ok {
+			t.Fatal("expected ok=false with no live sessions")
+		}
+		// A newer basic session must not outrank an older silver one.
+		mk("silver", "urn:mace:incommon:iap:silver", ref.Add(-time.Hour))
+		mk("basic", "urn:example:acr:basic", ref)
+		acr, gotAt, ok, err := s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
+		mustNoErr(t, err, "select")
+		if !ok || acr != "urn:mace:incommon:iap:silver" {
+			t.Fatalf("acr = %q ok=%v, want silver", acr, ok)
+		}
+		if !gotAt.Equal(ref.Add(-time.Hour)) {
+			t.Fatalf("auth_time = %v, want the silver session's auth_time", gotAt)
+		}
+		// Revoked sessions are excluded, leaving the lower basic session.
+		mustNoErr(t, s.Sessions().Revoke(ctx, "silver", ref), "revoke silver")
+		acr, _, ok, err = s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
+		mustNoErr(t, err, "after revoke")
+		if !ok || acr != "urn:example:acr:basic" {
+			t.Fatalf("acr = %q ok=%v, want basic after silver revoked", acr, ok)
+		}
+		// A live session with only an empty/unlisted acr is never selected.
+		mustNoErr(t, s.Sessions().Revoke(ctx, "basic", ref), "revoke basic")
+		mk("legacy", "", ref)
+		acr, _, ok, err = s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
+		mustNoErr(t, err, "empty-acr only")
+		if ok {
+			t.Fatalf("expected ok=false for empty acr, got acr=%q", acr)
+		}
+	})
 }
