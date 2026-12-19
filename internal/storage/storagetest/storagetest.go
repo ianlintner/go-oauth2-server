@@ -44,6 +44,7 @@ func Run(t *testing.T, f Factory) {
 		{"JWTBearerState", testJWTBearer},
 		{"Reauth", testReauth},
 		{"AuthCodes", testAuthCodes},
+		{"MultiAudience", testMultiAudience},
 		{"RefreshTokens", testRefreshTokens},
 		{"AccessTokens", testAccessTokens},
 		{"DeviceCodes", testDeviceCodes},
@@ -66,6 +67,39 @@ func newStore(t *testing.T, f Factory) oauth.Store {
 		t.Fatal("Factory.New returned nil")
 	}
 	return s
+}
+
+// testMultiAudience verifies the zero-migration codec: several RFC 8707
+// audiences survive a create/read round trip through every table that carries
+// an audience column, while legacy single-string rows stay unchanged.
+func testMultiAudience(t *testing.T, f Factory) {
+	ctx := context.Background()
+	aud := []string{"https://a.example/api", "https://b.example/api", "https://c.example/api"}
+	s := newStore(t, f)
+
+	code := sampleCode("multi-hash")
+	code.Audience = aud
+	if err := s.AuthCodes().Create(ctx, code); err != nil { t.Fatal(err) }
+	gotCode, err := s.AuthCodes().GetByHash(ctx, "multi-hash")
+	if err != nil || !reflect.DeepEqual(gotCode.Audience, aud) {
+		t.Fatalf("code audience = %q, %v", gotCode.Audience, err)
+	}
+
+	rt := sampleRefresh("multi-refresh", "multi-family")
+	rt.Audience = aud
+	if err := s.RefreshTokens().Create(ctx, rt); err != nil { t.Fatal(err) }
+	gotRT, err := s.RefreshTokens().GetByHash(ctx, "multi-refresh")
+	if err != nil || !reflect.DeepEqual(gotRT.Audience, aud) {
+		t.Fatalf("refresh audience = %q, %v", gotRT.Audience, err)
+	}
+
+	legacy := sampleCode("legacy-hash")
+	legacy.Audience = []string{"https://legacy.example/api"}
+	if err := s.AuthCodes().Create(ctx, legacy); err != nil { t.Fatal(err) }
+	gotLegacy, err := s.AuthCodes().GetByHash(ctx, "legacy-hash")
+	if err != nil || !reflect.DeepEqual(gotLegacy.Audience, legacy.Audience) {
+		t.Fatalf("legacy audience = %q, %v", gotLegacy.Audience, err)
+	}
 }
 
 func sampleClient(id string) oauth.Client {
