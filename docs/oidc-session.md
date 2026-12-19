@@ -111,10 +111,12 @@ reachable here.
 
 ## `acr` / `acr_values`
 
-Not supported yet. The contract defines `acr` and `acr_values` only in the
-`requirements/rfc9470-step-up.yaml` requirements document — prose requirements,
-not executable step-up scenarios — and no `oidc-basic` scenario or requirement
-uses them. They are owned by epic G-11 (step-up challenge), not this epic.
+`acr`, `acr_values`, `acr_values_supported` and
+`unmet_authentication_requirements` are implemented (G-11 step-up) and
+documented in [`docs/resource.md`](resource.md), including their appearance in
+JWT access tokens, ID tokens and introspection responses. They are **not** part
+of the `oidc-basic` scenarios at this pin; the step-up fixtures are exercised
+under the `resource` profile.
 
 ## Measured `oidc-basic` results at pin `d033aeb`
 
