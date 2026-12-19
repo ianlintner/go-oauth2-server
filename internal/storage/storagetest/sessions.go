@@ -153,7 +153,7 @@ func testSessions(t *testing.T, f Factory) {
 			mustNoErr(t, s.Sessions().Create(ctx, oauth.Session{ID: id, Username: "alice", PublicID: "public-" + id, ExpiresAt: ref.Add(8 * time.Hour), AuthTime: at, ACR: acr}), "create "+id)
 		}
 		// No live session records a listed acr -> ok=false.
-		acr, _, ok, err := s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
+		_, _, ok, err := s.Sessions().LatestStepUpForUser(ctx, "alice", acrLevels, ref)
 		mustNoErr(t, err, "empty")
 		if ok {
 			t.Fatal("expected ok=false with no live sessions")
