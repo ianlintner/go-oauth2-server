@@ -237,6 +237,23 @@ func testPushedRequests(t *testing.T, f Factory) {
 		if code.ACR != "" {
 			t.Fatalf("legacy code acr = %q, want empty (none)", code.ACR)
 		}
+
+		// refresh_tokens.acr/auth_time: carried unchanged along a rotation
+		// family so a refreshed access token keeps its step-up claims.
+		rt := sampleRefresh("rt-acr", "fam-acr")
+		rt.ACR = "urn:mace:incommon:iap:silver"
+		rt.AuthTime = ref.Add(-time.Minute)
+		mustNoErr(t, s.RefreshTokens().Create(ctx, rt), "create refresh")
+		gotRT, err := s.RefreshTokens().GetByHash(ctx, "rt-acr")
+		mustNoErr(t, err, "get refresh")
+		if gotRT.ACR != rt.ACR || !gotRT.AuthTime.Equal(rt.AuthTime) {
+			t.Fatalf("refresh acr=%q auth_time=%v, want %q %v", gotRT.ACR, gotRT.AuthTime, rt.ACR, rt.AuthTime)
+		}
+		rotRT, err := s.RefreshTokens().Rotate(ctx, "rt-acr", ref)
+		mustNoErr(t, err, "rotate refresh")
+		if rotRT.ACR != rt.ACR || !rotRT.AuthTime.Equal(rt.AuthTime) {
+			t.Fatalf("rotated refresh acr=%q auth_time=%v, want %q %v", rotRT.ACR, rotRT.AuthTime, rt.ACR, rt.AuthTime)
+		}
 	})
 }
 

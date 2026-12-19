@@ -233,6 +233,9 @@ func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO pushed_requests (uri_hash, client_id, redirect_uri, scope, state, code_challenge, nonce, expires_at) VALUES ('p1', 'cl', 'https://cb', 'read', '', 'ch', '', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO refresh_tokens (token_hash, family_id, client_id, user_id, scope, expires_at) VALUES ('r1', 'f1', 'cl', 'u1', 'read', 1)`); err != nil {
+		t.Fatal(err)
+	}
 	if err := migrate(ctx, db, embeddedMigrations, "migrations"); err != nil {
 		t.Fatal(err)
 	}
@@ -249,4 +252,6 @@ func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
 	assertDefault(`SELECT acr FROM sessions WHERE id = 's1'`, "")
 	assertDefault(`SELECT acr FROM auth_codes WHERE code_hash = 'c1'`, "")
 	assertDefault(`SELECT acr_values FROM pushed_requests WHERE uri_hash = 'p1'`, "")
+	assertDefault(`SELECT acr FROM refresh_tokens WHERE token_hash = 'r1'`, "")
+	assertDefault(`SELECT auth_time FROM refresh_tokens WHERE token_hash = 'r1'`, "0")
 }

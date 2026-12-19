@@ -999,7 +999,11 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	if grantID == "" {
 		grantID = rotated.FamilyID
 	}
-	return s.issueTokens(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", familyStart, true)
+	// The replacement access token keeps the resource owner's step-up context
+	// (RFC 9470 §2): the acr/auth_time recorded on the family at issuance are
+	// carried unchanged along rotation, so a refreshed token never loses its
+	// acr/auth_time claims.
+	return s.issueTokensWithStepUp(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", familyStart, true, rec.ACR, rec.AuthTime)
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh
@@ -1059,7 +1063,7 @@ func (s *Service) issueTokensWithStepUp(ctx context.Context, client oauth.Client
 	}
 
 	if withRefresh {
-		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, grantID, familyID, familyStart)
+		rt, err := s.mintRefreshToken(ctx, client, subject, scope, audience, details, grantID, familyID, familyStart, acr, authTime)
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -1075,7 +1079,9 @@ func (s *Service) issueTokensWithStepUp(ctx context.Context, client oauth.Client
 // oauth.RevokeGrant) reaches it by that id. familyStart, when non-zero, is the
 // family's creation time and caps the token's lifetime; zero starts the cap at
 // issuance. details carries the validated RFC 9396 authorization_details JSON.
-func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope string, audience []string, details, grantID, familyID string, familyStart time.Time) (string, error) {
+// acr and authTime carry the resource owner's step-up context along the family
+// so a refreshed access token keeps its acr/auth_time claims.
+func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, userID, scope string, audience []string, details, grantID, familyID string, familyStart time.Time, acr string, authTime time.Time) (string, error) {
 	raw, err := s.rnd.Bytes(tokenBytes)
 	if err != nil {
 		return "", oauth.ServerError(err)
@@ -1113,6 +1119,8 @@ func (s *Service) mintRefreshToken(ctx context.Context, client oauth.Client, use
 		AuthorizationDetails: details,
 		ExpiresAt:            expires,
 		FamilyCreatedAt:      familyStart,
+		ACR:                  acr,
+		AuthTime:             authTime,
 	}
 	if err := s.store.RefreshTokens().Create(ctx, rec); err != nil {
 		return "", oauth.ServerError(err)

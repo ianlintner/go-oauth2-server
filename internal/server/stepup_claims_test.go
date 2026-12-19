@@ -74,7 +74,7 @@ func newStepupEnv(t *testing.T, conformance bool) *stepupEnv {
 		return h
 	}
 	for _, c := range []oauth.Client{
-		{ID: "client-a", SecretHash: hash("test-only-secret"), AuthMethod: "client_secret_basic", RedirectURIs: []string{callback}, Scopes: []string{"openid"}, GrantTypes: []string{"authorization_code"}},
+		{ID: "client-a", SecretHash: hash("test-only-secret"), AuthMethod: "client_secret_basic", RedirectURIs: []string{callback}, Scopes: []string{"openid"}, GrantTypes: []string{"authorization_code", "refresh_token"}},
 		{ID: "client-cc", SecretHash: hash("test-only-secret"), AuthMethod: "client_secret_basic", Scopes: []string{"read"}, GrantTypes: []string{"client_credentials"}},
 	} {
 		must(t, st.Clients().Create(ctx, c))
@@ -121,7 +121,7 @@ func (e *stepupEnv) loginCookie(t *testing.T, acr string) reqOpt {
 	}
 	return cookie(cs[0].Name + "=" + cs[0].Value)
 }
-func (e *stepupEnv) mint(t *testing.T) (access, id string) {
+func (e *stepupEnv) mint(t *testing.T) (access, id, refresh string) {
 	t.Helper()
 	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"scope": "openid"}), e.loginCookie(t, acrSilver))
 	if rec.Code != http.StatusFound {
@@ -137,7 +137,7 @@ func (e *stepupEnv) mint(t *testing.T) (access, id string) {
 	}
 	var body map[string]any
 	must(t, json.Unmarshal(trr.Body.Bytes(), &body))
-	return body["access_token"].(string), body["id_token"].(string)
+	return body["access_token"].(string), body["id_token"].(string), body["refresh_token"].(string)
 }
 func (e *stepupEnv) introspect(t *testing.T, clientID, token string, jwtResp bool) *httptest.ResponseRecorder {
 	t.Helper()
@@ -225,7 +225,7 @@ func TestStepUpAuthorizeEnforcesACRValues(t *testing.T) {
 func TestStepUpTokensCarryACRAndAuthTime(t *testing.T) {
 	e := newStepupEnv(t, true)
 	ctx := context.Background()
-	at, idt := e.mint(t)
+	at, idt, _ := e.mint(t)
 	authTime := e.clock.t.Unix()
 	vt, err := e.tokens.VerifyAccessToken(ctx, at)
 	if err != nil || vt.ACR != acrSilver || !vt.AuthTime.Equal(e.clock.t) {
@@ -278,13 +278,13 @@ func TestStepUpReauthLeavesOldTokenAuthTimeUnchanged(t *testing.T) {
 	e := newStepupEnv(t, true)
 	ctx := context.Background()
 	firstAuth := e.clock.t
-	at1, _ := e.mint(t)
+	at1, _, _ := e.mint(t)
 	vt1, err := e.tokens.VerifyAccessToken(ctx, at1)
 	if err != nil || !vt1.AuthTime.Equal(firstAuth) {
 		t.Fatalf("first token auth_time = %v err=%v, want %v", vt1.AuthTime, err, firstAuth)
 	}
 	e.clock.t = firstAuth.Add(time.Minute)
-	at2, _ := e.mint(t)
+	at2, _, _ := e.mint(t)
 	vt2, err := e.tokens.VerifyAccessToken(ctx, at2)
 	if err != nil || !vt2.AuthTime.Equal(e.clock.t) || vt2.AuthTime.Equal(vt1.AuthTime) {
 		t.Fatalf("new token auth_time = %v err=%v, want %v", vt2.AuthTime, err, e.clock.t)
@@ -296,5 +296,28 @@ func TestStepUpReauthLeavesOldTokenAuthTimeUnchanged(t *testing.T) {
 	in, err := e.tokens.Introspect(ctx, at1)
 	if err != nil || !in.AuthTime.Equal(firstAuth) {
 		t.Fatalf("old token introspection auth_time = %v err=%v", in.AuthTime, err)
+	}
+}
+func TestStepUpRefreshRetainsACRAndAuthTime(t *testing.T) {
+	e := newStepupEnv(t, true)
+	ctx := context.Background()
+	firstAuth := e.clock.t
+	_, _, rt := e.mint(t)
+	// Advance the clock: the rotated access token must keep the ORIGINAL
+	// auth_time (pinned at session issuance), never the refresh time.
+	e.clock.t = firstAuth.Add(time.Hour)
+	trr := e.post(t, "/oauth/token", "client-a", "grant_type=refresh_token&refresh_token="+url.QueryEscape(rt))
+	if trr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d %q", trr.Code, trr.Body.String())
+	}
+	var body map[string]any
+	must(t, json.Unmarshal(trr.Body.Bytes(), &body))
+	at := body["access_token"].(string)
+	vt, err := e.tokens.VerifyAccessToken(ctx, at)
+	if err != nil || vt.ACR != acrSilver || !vt.AuthTime.Equal(firstAuth) {
+		t.Fatalf("refreshed token acr=%q auth_time=%v err=%v, want %q @ %v", vt.ACR, vt.AuthTime, err, acrSilver, firstAuth)
+	}
+	if vt.AuthTime.Equal(e.clock.t) {
+		t.Fatalf("refreshed token auth_time=%v equals refresh time, want original %v", vt.AuthTime, firstAuth)
 	}
 }

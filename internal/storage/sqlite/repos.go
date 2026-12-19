@@ -470,9 +470,9 @@ type refreshRepo struct{ db execer }
 
 func (r *refreshRepo) Create(ctx context.Context, t oauth.RefreshToken) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, encodeAudience(t.Audience), t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt))
+		`INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, encodeAudience(t.Audience), t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt), t.ACR, nanosOrZero(t.AuthTime))
 	return createErr(err)
 }
 
@@ -482,13 +482,13 @@ func (r *refreshRepo) Create(ctx context.Context, t oauth.RefreshToken) error {
 // record).
 func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.RefreshToken, error) {
 	var (
-		t                      oauth.RefreshToken
-		expires, familyCreated int64
+		t                            oauth.RefreshToken
+		expires, familyCreated, auth int64
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at
+		`SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time
 		 FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated, &t.ACR, &auth)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, oauth.ErrNotFound
 	}
@@ -497,6 +497,7 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 	}
 	t.ExpiresAt = fromNanos(expires)
 	t.FamilyCreatedAt = fromNanosOrZero(familyCreated)
+	t.AuthTime = fromNanosOrZero(auth)
 	return t, nil
 }
 
@@ -506,16 +507,16 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 // arrival.
 func (r *refreshRepo) Rotate(ctx context.Context, tokenHash string, now time.Time) (oauth.RefreshToken, error) {
 	var (
-		t                      oauth.RefreshToken
-		expires, familyCreated int64
+		t                            oauth.RefreshToken
+		expires, familyCreated, auth int64
 	)
 	err := r.db.QueryRowContext(ctx,
 		`UPDATE refresh_tokens SET rotated_at = ?
 		 WHERE token_hash = ? AND rotated_at IS NULL
 		   AND NOT EXISTS (SELECT 1 FROM refresh_families f WHERE f.family_id = refresh_tokens.family_id)
-		 RETURNING token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at`,
+		 RETURNING token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time`,
 		nanos(now), tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated, &t.ACR, &auth)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, missOrConsumed(ctx, r.db, `SELECT 1 FROM refresh_tokens WHERE token_hash = ?`, tokenHash)
 	}
@@ -524,6 +525,7 @@ func (r *refreshRepo) Rotate(ctx context.Context, tokenHash string, now time.Tim
 	}
 	t.ExpiresAt = fromNanos(expires)
 	t.FamilyCreatedAt = fromNanosOrZero(familyCreated)
+	t.AuthTime = fromNanosOrZero(auth)
 	return t, nil
 }
 

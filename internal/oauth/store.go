@@ -186,6 +186,15 @@ type RefreshToken struct {
 	// is copied to every member on rotation so the family's age cannot be
 	// reset. Zero for a record written before it was tracked.
 	FamilyCreatedAt time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), carried unchanged along a rotation
+	// family so a refreshed access token keeps its acr claim. "" means none
+	// (or a record written before ACR tracking).
+	ACR string
+	// AuthTime is when the resource owner authenticated, carried unchanged
+	// along a rotation family so a refreshed access token keeps its auth_time
+	// claim. Zero means none (or a record written before auth-time tracking).
+	AuthTime time.Time
 }
 
 // AccessToken records an issued access token so it can be revoked and
