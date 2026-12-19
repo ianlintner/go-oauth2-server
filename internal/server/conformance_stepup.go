@@ -50,7 +50,10 @@ func (h *oauthHandlers) stepUpProtected(w http.ResponseWriter, r *http.Request) 
 		// auth_time is a NumericDate in whole seconds. Compare in the same
 		// units without multiplying a caller-supplied age by time.Second.
 		now, auth := h.clock.Now(), verified.AuthTime
-		satisfied = satisfied && !auth.IsZero() && !auth.After(now) && uint64(now.Unix()-auth.Unix()) <= maxAge
+		elapsed := now.Unix() - auth.Unix()
+		if auth.IsZero() || auth.After(now) || elapsed < 0 || uint64(elapsed) > maxAge {
+			satisfied = false
+		}
 	}
 	if satisfied {
 		writeJSON(w, http.StatusOK, struct{}{})

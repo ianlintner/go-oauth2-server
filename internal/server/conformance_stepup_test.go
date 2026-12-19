@@ -97,6 +97,10 @@ func TestConformanceStepUpRequirements(t *testing.T) {
 		return header("Authorization", "Bearer "+at.Value)
 	}
 	fresh := issue(acrSilver, now.Add(-10*time.Second))
+	const maxAge = "18446744073709551615" // Largest valid uint64, not a duration.
+	// A future Unix second near the signed limit can wrap time.Time's
+	// internal epoch offset. It must never qualify as a past login.
+	farFuture := time.Unix(1<<63-4096, 0)
 	for _, tc := range []struct {
 		query string
 		auth  reqOpt
@@ -104,6 +108,7 @@ func TestConformanceStepUpRequirements(t *testing.T) {
 		{"", issue("", time.Time{})},
 		{"acr=" + acrSilver, issue(acrSilver, time.Time{})},
 		{"max_age=0", issue("", now)},
+		{"max_age=" + maxAge, fresh},
 		{"acr=" + acrSilver + "&max_age=10", fresh},
 	} {
 		rec := e.get(stepUpPath+"?"+tc.query, tc.auth)
@@ -121,6 +126,7 @@ func TestConformanceStepUpRequirements(t *testing.T) {
 		{"max_age=9", `max_age="9"`, fresh},
 		{"max_age=60", `max_age="60"`, issue(acrSilver, time.Time{})},
 		{"max_age=60", `max_age="60"`, issue(acrSilver, now.Add(time.Second))},
+		{"max_age=" + maxAge, `max_age="` + maxAge + `"`, issue(acrSilver, farFuture)},
 		{"acr=" + acrSilver + "&max_age=0", acrParam + `, max_age="0"`, fresh},
 		{"acr=" + acrSilver + "&max_age=60", acrParam + `, max_age="60"`, issue(acrBasic, now)},
 	} {
