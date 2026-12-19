@@ -258,6 +258,10 @@ func TestResourceClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
 		"client-credentials-invalid-target-unregistered", "18/18", "10/15", "66.7%",
 		"V-10", "C-V1-PROMOTE-C", "docs/resource.md",
 		"protected-resource-registry", "fail-closed", "OAUTH2_CONFORMANCE_MODE=1",
+		"empty allow-list", "allowed_clients list is enforced", "no such ACL check",
+	)
+	requireNotContains(t, "conformance.yaml", manifest,
+		"while still requiring", "non-empty c.Resources", "every resource must satisfy",
 	)
 
 	doc := readRepoFile(t, "docs/resource.md")
@@ -267,8 +271,12 @@ func TestResourceClaimRecordsMeasuredCountsAndDenominator(t *testing.T) {
 		"client-credentials-invalid-target-unregistered", "10/15", "66.7%",
 		"V-10", "C-V1-PROMOTE-C", "CONFORMANCE_PROFILE=resource", "jq -e",
 		"RFC 9728", "RFC 9701", "RFC 8707", "RFC 9470",
-		"fail-closed", "OAUTH2_CONFORMANCE_MODE=1",
-		"protected-resource-registry",
+		"fail-closed", "OAUTH2_CONFORMANCE_MODE=1", "protected-resource-registry",
+		"empty", "If a matching `protected_resources[]` entry exists",
+		"enforced in both modes", "no such ACL check",
+	)
+	requireNotContains(t, "docs/resource.md", doc,
+		"must still be non-empty", "every resource must satisfy",
 	)
 
 	readme := readRepoFile(t, "README.md")

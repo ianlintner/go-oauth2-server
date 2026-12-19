@@ -101,9 +101,11 @@ contract: d033aeb5e9c000a143511317d9306d419a8252a3
 # RFC9701-5-inactive-minimal, RFC9701-5-signed-verifiable and
 # RFC9701-3-rs-audience-scoping reference-deviation) await promotion in
 # C-V1-PROMOTE-C. In production the audience is fail-closed to issuer-only when
-# len(c.Resources) == 0 (no new production flag); conformance mode allows
-# open-URI resources under OAUTH2_CONFORMANCE_MODE=1 while still requiring
-# non-empty c.Resources and matching protected_resources[].allowed_clients.
+# len(c.Resources) == 0 (no new production flag); conformance mode accepts
+# open-URI resources under OAUTH2_CONFORMANCE_MODE=1 even for a client with an
+# empty allow-list (the contract seed clients carry none). Where a matching
+# protected_resources[] entry exists, its allowed_clients list is enforced in
+# both modes; an unregistered URI has no such ACL check.
 # >=90% MUST-stable re-certification is reserved for V-10 after C-V1-PROMOTE-C.
 # See docs/resource.md for RFC 8707/9728/9701/9470 semantics and boundaries.
 deviations: []

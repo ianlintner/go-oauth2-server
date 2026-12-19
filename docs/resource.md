@@ -55,10 +55,13 @@ rows keep their meaning.
 B4 boundary: in production, if a client has no resources (`len(c.Resources)
 == 0`) the audience is **fail-closed** to the issuer alone; there is no new
 production flag to relax this. In conformance mode
-(`OAUTH2_CONFORMANCE_MODE=1`) open-URI resources are accepted so the contract
-fixtures can run, but `c.Resources` must still be non-empty and every resource
-must satisfy the `protected_resources[].allowed_clients` ACL. That relaxation
-never applies outside conformance mode.
+(`OAUTH2_CONFORMANCE_MODE=1`) open-URI resources are accepted **even when the
+client's allow-list is empty** — the contract seed clients carry no per-client
+`resources` field, so that relaxation is what lets the fixtures run. A
+non-empty `c.Resources` allow-list is still authoritative: a URI outside it is
+rejected in either mode. If a matching `protected_resources[]` entry exists,
+its `allowed_clients` list is enforced in both modes; an unregistered URI has
+no such ACL check (there is no global rejection of unregistered resources).
 
 B2 boundary: there is no global rejection of unregistered resource URIs, and
 the SUT does **not** advertise `protected-resource-registry`, pending an

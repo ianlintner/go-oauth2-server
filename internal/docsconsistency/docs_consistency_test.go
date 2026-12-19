@@ -184,8 +184,10 @@ func TestResourceClaimIsConsistentAcrossDocs(t *testing.T) {
 		"35 executed", "34/35", "0 fail", "1 deferred", "18/18", "10/15", "66.7%",
 		"client-credentials-invalid-target-unregistered", "V-10", "C-V1-PROMOTE-C",
 		"fail-closed", "OAUTH2_CONFORMANCE_MODE=1", "docs/resource.md",
+		"empty allow-list", "allowed_clients list is enforced", "no such ACL check",
 	)
-	requireNotContains(t, "conformance.yaml", manifest, "claims 100%", "35/35")
+	requireNotContains(t, "conformance.yaml", manifest,
+		"claims 100%", "35/35", "non-empty c.Resources")
 
 	doc := repoFile(t, "docs/resource.md")
 	requireContains(t, "docs/resource.md", doc,
@@ -193,7 +195,10 @@ func TestResourceClaimIsConsistentAcrossDocs(t *testing.T) {
 		"1 deferred", "10/15", "66.7%", "V-10", "C-V1-PROMOTE-C",
 		"CONFORMANCE_PROFILE=resource", "jq -e", "fail-closed",
 		"OAUTH2_CONFORMANCE_MODE=1", "protected-resource-registry",
+		"empty", "enforced in both modes", "no such ACL check",
 	)
+	requireNotContains(t, "docs/resource.md", doc,
+		"must still be non-empty", "every resource must satisfy")
 
 	readme := repoFile(t, "README.md")
 	requireContains(t, "README.md", readme,
