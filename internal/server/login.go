@@ -216,7 +216,7 @@ func (h *oauthHandlers) sanitizeReturnQuery(raw string) string {
 	if raw == "" || len(raw) > maxBodyBytes {
 		return ""
 	}
-	p, err := oauth.ParseParams(raw)
+	p, err := oauth.ParseParamsWithRepeats(raw, "resource")
 	if err != nil {
 		return ""
 	}

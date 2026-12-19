@@ -22,7 +22,7 @@ func scanDevice(row *sql.Row) (oauth.DeviceCode, error) {
 		expires int64
 		poll    sql.NullInt64
 	)
-	if err := row.Scan(&d.DeviceCodeHash, &d.UserCodeHash, &d.ClientID, &d.Scope, &d.Audience, &d.Status, &d.UserID, &expires, &d.Interval, &poll, &d.Consumed); err != nil {
+	if err := row.Scan(&d.DeviceCodeHash, &d.UserCodeHash, &d.ClientID, &d.Scope, audienceScanner{&d.Audience}, &d.Status, &d.UserID, &expires, &d.Interval, &poll, &d.Consumed); err != nil {
 		return oauth.DeviceCode{}, err
 	}
 	d.ExpiresAt = fromNanos(expires)
@@ -36,7 +36,7 @@ func (r *deviceRepo) Create(ctx context.Context, d oauth.DeviceCode) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO device_codes (device_code_hash, user_code_hash, client_id, scope, audience, status, user_id, expires_at, poll_interval)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.DeviceCodeHash, d.UserCodeHash, d.ClientID, d.Scope, d.Audience, d.Status, d.UserID, nanos(d.ExpiresAt), d.Interval)
+		d.DeviceCodeHash, d.UserCodeHash, d.ClientID, d.Scope, encodeAudience(d.Audience), d.Status, d.UserID, nanos(d.ExpiresAt), d.Interval)
 	return createErr(err)
 }
 
@@ -111,7 +111,7 @@ func scanPushed(row *sql.Row) (oauth.PushedRequest, error) {
 		maxAge  sql.NullInt64
 		expires int64
 	)
-	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, &p.Audience, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &prompt, &maxAge, &p.ResponseMode, &expires); err != nil {
+	if err := row.Scan(&p.URIHash, &p.ClientID, &p.RedirectURI, &p.Scope, audienceScanner{&p.Audience}, &p.State, &p.CodeChallenge, &p.Nonce, &p.AuthorizationDetails, &prompt, &maxAge, &p.ResponseMode, &expires); err != nil {
 		return oauth.PushedRequest{}, err
 	}
 	if maxAge.Valid {
@@ -136,7 +136,7 @@ func (r *pushedRepo) Create(ctx context.Context, p oauth.PushedRequest) error {
 	}
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO pushed_requests (`+pushedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, p.Audience, p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, prompt, maxAge, p.ResponseMode, nanos(p.ExpiresAt))
+		p.URIHash, p.ClientID, p.RedirectURI, p.Scope, encodeAudience(p.Audience), p.State, p.CodeChallenge, p.Nonce, p.AuthorizationDetails, prompt, maxAge, p.ResponseMode, nanos(p.ExpiresAt))
 	return createErr(err)
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/jwtassert"
@@ -32,6 +33,66 @@ func decodeList(s string) ([]string, error) {
 		return nil, fmt.Errorf("sqlite: corrupt list column %q: %w", s, err)
 	}
 	return v, nil
+}
+
+// encodeAudience stores RFC 8707 audiences backward-compatibly: no audience
+// is "", one is the bare URI (byte-identical with legacy rows), many are a
+// JSON array. decodeAudience refuses malformed or blank arrays rather than
+// widening a grant by falling back to the issuer.
+func encodeAudience(v []string) string {
+	if len(v) == 0 {
+		return ""
+	}
+	if len(v) == 1 {
+		return v[0]
+	}
+	b, err := json.Marshal(v)
+	if err != nil { // unreachable for []string
+		panic(err)
+	}
+	return string(b)
+}
+
+func decodeAudience(s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	if s[0] != '[' {
+		return []string{s}, nil
+	}
+	var v []string
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return nil, fmt.Errorf("sqlite: corrupt audience column: %w", err)
+	}
+	for _, item := range v {
+		if strings.TrimSpace(item) == "" {
+			return nil, fmt.Errorf("sqlite: corrupt audience column: blank element")
+		}
+	}
+	return v, nil
+}
+
+// audienceScanner is a database/sql.Scanner that decodes the audience column
+// directly into a record field. It fails closed on malformed JSON arrays.
+type audienceScanner struct{ dst *[]string }
+
+func (s audienceScanner) Scan(src any) error {
+	var raw string
+	switch v := src.(type) {
+	case nil:
+	case []byte:
+		raw = string(v)
+	case string:
+		raw = v
+	default:
+		return fmt.Errorf("%s: unsupported audience column type %T", "sqlite", src)
+	}
+	decoded, err := decodeAudience(raw)
+	if err != nil {
+		return err
+	}
+	*s.dst = decoded
+	return nil
 }
 
 func nanos(t time.Time) int64     { return t.UTC().UnixNano() }
@@ -323,7 +384,7 @@ func (r *authCodeRepo) Create(ctx context.Context, c oauth.AuthorizationCode) er
 		                         code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, expires_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.CodeHash, c.ClientID, c.UserID, c.RedirectURI, c.Scope,
-		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, c.Audience, c.GrantID, c.AuthorizationDetails, c.SessionID, nanosOrZero(c.AuthTime), nanos(c.ExpiresAt))
+		c.CodeChallenge, c.CodeChallengeMethod, c.Nonce, encodeAudience(c.Audience), c.GrantID, c.AuthorizationDetails, c.SessionID, nanosOrZero(c.AuthTime), nanos(c.ExpiresAt))
 	return createErr(err)
 }
 
@@ -332,8 +393,8 @@ func (r *authCodeRepo) Create(ctx context.Context, c oauth.AuthorizationCode) er
 // of concurrent callers (in this or another process) gets the row.
 func (r *authCodeRepo) Consume(ctx context.Context, codeHash string, now time.Time) (oauth.AuthorizationCode, error) {
 	var (
-		c       oauth.AuthorizationCode
-		expires int64
+		c         oauth.AuthorizationCode
+		expires   int64
 		authTimes int64
 	)
 	err := r.db.QueryRowContext(ctx,
@@ -343,7 +404,7 @@ func (r *authCodeRepo) Consume(ctx context.Context, codeHash string, now time.Ti
 		           code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, expires_at`,
 		nanos(now), codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
-			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &expires)
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, audienceScanner{&c.Audience}, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AuthorizationCode{}, r.missOrConsumed(ctx, `SELECT 1 FROM auth_codes WHERE code_hash = ?`, codeHash)
 	}
@@ -368,7 +429,7 @@ func (r *authCodeRepo) GetByHash(ctx context.Context, codeHash string) (oauth.Au
 		        code_challenge, code_challenge_method, nonce, audience, grant_id, authorization_details, session_id, auth_time, expires_at
 		 FROM auth_codes WHERE code_hash = ?`, codeHash).
 		Scan(&c.CodeHash, &c.ClientID, &c.UserID, &c.RedirectURI, &c.Scope,
-			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, &c.Audience, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &expires)
+			&c.CodeChallenge, &c.CodeChallengeMethod, &c.Nonce, audienceScanner{&c.Audience}, &c.GrantID, &c.AuthorizationDetails, &c.SessionID, &authTimes, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.AuthorizationCode{}, oauth.ErrNotFound
 	}
@@ -407,7 +468,7 @@ func (r *refreshRepo) Create(ctx context.Context, t oauth.RefreshToken) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO refresh_tokens (token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, t.Audience, t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt))
+		t.TokenHash, t.FamilyID, t.GrantID, t.ClientID, t.UserID, t.Scope, encodeAudience(t.Audience), t.DPoPJKT, t.AuthorizationDetails, nanos(t.ExpiresAt), nanosOrZero(t.FamilyCreatedAt))
 	return createErr(err)
 }
 
@@ -423,7 +484,7 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 	err := r.db.QueryRowContext(ctx,
 		`SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at
 		 FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, oauth.ErrNotFound
 	}
@@ -450,7 +511,7 @@ func (r *refreshRepo) Rotate(ctx context.Context, tokenHash string, now time.Tim
 		   AND NOT EXISTS (SELECT 1 FROM refresh_families f WHERE f.family_id = refresh_tokens.family_id)
 		 RETURNING token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at`,
 		nanos(now), tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, &t.Audience, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, missOrConsumed(ctx, r.db, `SELECT 1 FROM refresh_tokens WHERE token_hash = ?`, tokenHash)
 	}
