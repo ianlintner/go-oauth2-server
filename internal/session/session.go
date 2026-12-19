@@ -65,6 +65,10 @@ type Info struct {
 	// the server-side session record. The zero value means unknown (a record
 	// that predates auth-time tracking).
 	AuthTime time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), from the server-side session record.
+	// Empty means none was selected (or a record that predates ACR tracking).
+	ACR string
 }
 
 // New returns a Manager. The key must be at least 32 bytes. The store holds
@@ -483,6 +487,16 @@ func recordID(sid string) string {
 // handler) can bind a re-authentication to this exact login without a second
 // store round trip.
 func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, passwordHash string) (Info, error) {
+	return m.IssueWithACR(ctx, w, username, passwordHash, "")
+}
+
+// IssueWithACR records a new session for username at authentication context
+// class reference acr, setting its cookie. It behaves exactly like Issue but
+// also persists the chosen acr (empty means none). acr is trusted only in
+// conformance mode: the login handler validates it against the seeded user's
+// acr_levels before calling this, so an untrusted production form can never
+// select one.
+func (m *Manager) IssueWithACR(ctx context.Context, w http.ResponseWriter, username, passwordHash, acr string) (Info, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return Info{}, err
@@ -497,14 +511,14 @@ func (m *Manager) Issue(ctx context.Context, w http.ResponseWriter, username, pa
 	publicID := b64.EncodeToString(pub)
 	now := m.clock.Now()
 	exp := now.Add(TTL)
-	rec := oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp, AuthTime: now}
+	rec := oauth.Session{ID: recordID(sid), PublicID: publicID, Username: username, ExpiresAt: exp, AuthTime: now, ACR: acr}
 	if err := m.store.Create(ctx, rec); err != nil {
 		return Info{}, err
 	}
 	// username is last because it may itself contain the separator.
 	payload := b64.EncodeToString([]byte(strconv.FormatInt(exp.Unix(), 10) + "|" + sid + "|" + m.credentialTag(passwordHash) + "|" + username))
 	http.SetCookie(w, m.cookie(payload+"."+m.sign(payload), exp, 0))
-	return Info{Username: username, Credential: m.credentialTag(passwordHash), PublicID: publicID, RecordID: rec.ID, AuthTime: now}, nil
+	return Info{Username: username, Credential: m.credentialTag(passwordHash), PublicID: publicID, RecordID: rec.ID, AuthTime: now, ACR: acr}, nil
 }
 
 // cookie builds the session cookie. Issue and End both use it so that a clear
@@ -576,7 +590,7 @@ func (m *Manager) Lookup(r *http.Request) (Info, bool) {
 	if err != nil {
 		return Info{}, false
 	}
-	return Info{Username: p.username, Credential: p.credential, PublicID: rec.PublicID, RecordID: rec.ID, ClientIDs: rec.ClientIDs, AuthTime: rec.AuthTime}, true
+	return Info{Username: p.username, Credential: p.credential, PublicID: rec.PublicID, RecordID: rec.ID, ClientIDs: rec.ClientIDs, AuthTime: rec.AuthTime, ACR: rec.ACR}, true
 }
 
 // RecordClient notes that clientID received tokens in the request's live

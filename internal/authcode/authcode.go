@@ -276,6 +276,16 @@ type AuthRequest struct {
 	// zero value for a non-browser grant. It is persisted on the code and
 	// emitted as the id_token auth_time claim at redemption.
 	AuthTime time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), copied from the login session when the
+	// authorization is granted under a browser session; "" for a non-browser
+	// grant or a session without an ACR. It is persisted on the code and
+	// emitted as the acr claim when non-empty.
+	ACR string
+	// ACRValues is the requested space-delimited acr_values set parsed out of
+	// the authorization request (nil when none was requested). Enforced at
+	// the authorize endpoint against ACR.
+	ACRValues []string
 	// MaxAge is the validated OIDC Core §3.1.2.1 max_age in seconds, 0 when
 	// the request did not carry one. It is re-checked against the login
 	// session at the authorize endpoint.
@@ -440,11 +450,15 @@ func (s *Service) ValidateAuthRequest(c oauth.Client, redirectURI string, p oaut
 	if err != nil {
 		return AuthRequest{}, err
 	}
+	acrValues, err := ParseACRValues(p.Get("acr_values"))
+	if err != nil {
+		return AuthRequest{}, err
+	}
 	return AuthRequest{
 		Client: c, RedirectURI: redirectURI, State: p.Get("state"),
 		Scope: scope, CodeChallenge: challenge, Nonce: p.Get("nonce"), Audience: audience,
 		AuthorizationDetails: details, MaxAge: maxAge, HasMaxAge: maxAgeSet, Prompt: prompt,
-		ResponseMode: mode,
+		ResponseMode: mode, ACRValues: acrValues,
 	}, nil
 }
 
@@ -564,6 +578,7 @@ func (s *Service) IssueCode(ctx context.Context, req AuthRequest, userID string)
 		AuthorizationDetails: req.AuthorizationDetails,
 		SessionID:            req.SessionID,
 		AuthTime:             req.AuthTime,
+		ACR:                  req.ACR,
 		ExpiresAt:            s.clock.Now().Add(s.codeTTL),
 	}
 	if err := s.store.AuthCodes().Create(ctx, rec); err != nil {
@@ -781,7 +796,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 			publicSID = sessionRec.PublicID
 		}
 	}
-	resp, err := s.issueTokens(ctx, client, rec.UserID, rec.Scope, audience, details, grantAllowed(client, GrantRefreshToken), rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), time.Time{}, true)
+	resp, err := s.issueTokensWithStepUp(ctx, client, rec.UserID, rec.Scope, audience, details, grantAllowed(client, GrantRefreshToken), rec.GrantID, codeFamilyID(rec.CodeHash), codeJTI(rec.CodeHash), time.Time{}, true, rec.ACR, rec.AuthTime)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -789,7 +804,7 @@ func (s *Service) redeemCode(ctx context.Context, client oauth.Client, p oauth.P
 	// granted scope includes openid. A code issued under a browser session
 	// carries its public sid, so the RP can later correlate logout requests.
 	if s.tokens != nil && hasScope(rec.Scope, "openid") {
-		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID, AuthTime: rec.AuthTime})
+		idt, err := s.tokens.IssueIDToken(ctx, token.IDTokenParams{ClientID: client.ID, Subject: rec.UserID, Nonce: rec.Nonce, SessionID: publicSID, AuthTime: rec.AuthTime, ACR: rec.ACR})
 		if err != nil {
 			return TokenResponse{}, err
 		}
@@ -1001,6 +1016,15 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 // tokens; otherwise it falls back to the legacy opaque placeholder so the
 // pre-lifecycle contract tests keep passing.
 func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject, scope string, audience []string, details string, withRefresh bool, grantID, familyID, jti string, familyStart time.Time, delegated bool) (TokenResponse, error) {
+	return s.issueTokensWithStepUp(ctx, client, subject, scope, audience, details, withRefresh, grantID, familyID, jti, familyStart, delegated, "", time.Time{})
+}
+
+// issueTokensWithStepUp is issueTokens with RFC 9470 step-up claims carried
+// through to the minted access token: acr is the authentication context the
+// resource owner authenticated at, authTime is when they did so. Both are
+// empty/zero for non-user grants such as client_credentials, which must never
+// fabricate an acr or auth_time claim.
+func (s *Service) issueTokensWithStepUp(ctx context.Context, client oauth.Client, subject, scope string, audience []string, details string, withRefresh bool, grantID, familyID, jti string, familyStart time.Time, delegated bool, acr string, authTime time.Time) (TokenResponse, error) {
 	resp := TokenResponse{TokenType: "Bearer", Scope: scope}
 	if details != "" {
 		resp.AuthorizationDetails = json.RawMessage(details)
@@ -1018,7 +1042,7 @@ func (s *Service) issueTokens(ctx context.Context, client oauth.Client, subject,
 			return TokenResponse{}, err
 		}
 		jkt := oauth.DPoPKey(ctx)
-		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: audience, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details})
+		at, err := s.tokens.Issue(ctx, token.IssueParams{ClientID: client.ID, Subject: subject, Scope: scope, Audience: audience, GrantID: grantID, JKT: jkt, X5tS256: x5t, JTI: jti, UserDelegated: delegated, AuthorizationDetails: details, ACR: acr, AuthTime: authTime})
 		if err != nil {
 			return TokenResponse{}, err
 		}

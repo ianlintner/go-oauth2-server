@@ -44,6 +44,7 @@ type oauthHandlers struct {
 	clock               oauth.Clock
 	log                 *slog.Logger
 	metrics             *observability.Metrics // nil: failed-auth counter off
+	acrValuesSupported  []string               // empty: no acr_values supported published
 }
 
 func newOAuthHandlers(d Deps) *oauthHandlers {
@@ -51,7 +52,7 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 	if lg == nil {
 		lg = slog.Default()
 	}
-	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, clock: d.Clock, log: lg, metrics: d.Metrics}
+	h := &oauthHandlers{svc: d.Service, sessions: d.Sessions, tokens: d.Tokens, dpop: d.DPoP, issuer: d.Issuer, mtlsEnabled: d.MTLSBaseURL != "", loginEnabled: d.Conformance, registrationScopes: d.RegistrationScopes, registrationEnabled: d.RegistrationEnabled, clients: d.Clients, logoutEnabled: d.Conformance && d.Clients != nil && d.Tokens != nil, clock: d.Clock, log: lg, metrics: d.Metrics, acrValuesSupported: d.ACRValuesSupported}
 	if h.clock == nil {
 		h.clock = oauth.SystemClock{}
 	}
@@ -211,6 +212,16 @@ func (h *oauthHandlers) authorize(w http.ResponseWriter, r *http.Request) {
 
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
+	req.ACR = info.ACR
+	// RFC 9470 §2: when the request names acr_values, the resource owner's
+	// session must have authenticated at one of them, or the grant fails with
+	// unmet_authentication_requirements rather than silently issuing a code at
+	// a lower assurance level. An empty session ACR can never satisfy a
+	// requested step-up.
+	if req.ACRValues != nil && !authcode.ACRSatisfied(info.ACR, req.ACRValues) {
+		h.redirectError(w, r, redirectURI, req.ResponseMode, req.State, oauth.UnmetAuthenticationRequirements("the resource owner's authentication does not satisfy the requested acr_values"))
+		return
+	}
 	if h.spendReauth(w, r, p, req, redirectURI, fromObject, reqID, carry) {
 		return
 	}
@@ -341,6 +352,11 @@ func (h *oauthHandlers) authorizePushed(w http.ResponseWriter, r *http.Request, 
 	}
 	req.SessionID = info.RecordID
 	req.AuthTime = info.AuthTime
+	req.ACR = info.ACR
+	if req.ACRValues != nil && !authcode.ACRSatisfied(info.ACR, req.ACRValues) {
+		h.redirectError(w, r, req.RedirectURI, req.ResponseMode, req.State, oauth.UnmetAuthenticationRequirements("the resource owner's authentication does not satisfy the requested acr_values"))
+		return
+	}
 	code, err := h.svc.IssueCode(r.Context(), req, user.ID)
 	if err != nil {
 		h.redirectError(w, r, req.RedirectURI, req.ResponseMode, req.State, err)
@@ -701,7 +717,8 @@ func canonicalQuery(p oauth.Params) string {
 var authorizeParamNames = []string{
 	"response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
 	"code_challenge", "code_challenge_method", "request", "request_uri", "resource",
-	"authorization_details", "prompt", "max_age", "response_mode", reauthParam, consentParam,
+	"authorization_details", "prompt", "max_age", "response_mode", "acr_values",
+	reauthParam, consentParam,
 }
 
 // ---- POST /oauth/token ----
@@ -786,7 +803,7 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 	doc["subject_types_supported"] = []string{"public"}
 	doc["id_token_signing_alg_values_supported"] = []string{"RS256"}
 	doc["scopes_supported"] = []string{"openid", "read"}
-	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce", "auth_time"}
+	doc["claims_supported"] = []string{"iss", "sub", "aud", "iat", "exp", "nonce", "auth_time", "acr"}
 	if h.logoutEnabled {
 		doc["end_session_endpoint"] = strings.TrimRight(h.issuer, "/") + "/oauth/logout"
 		// OIDC Front-Channel Logout 1.0 §4 and Back-Channel Logout 1.0 §5.
@@ -839,6 +856,12 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 	}
 	if h.registrationEnabled {
 		doc["registration_endpoint"] = base + "/connect/register"
+	}
+	if len(h.acrValuesSupported) > 0 {
+		// RFC 9470 §2 / OIDC Discovery §3: advertise the ACR values a step-up
+		// may request. Published on both the RFC 8414 metadata and the OIDC
+		// discovery document (openidConfiguration builds atop metadataDoc).
+		doc["acr_values_supported"] = h.acrValuesSupported
 	}
 	if h.dpop != nil {
 		doc["dpop_signing_alg_values_supported"] = dpopAlgs()

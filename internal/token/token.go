@@ -193,6 +193,9 @@ type IssueParams struct {
 	// carried as the authorization_details claim (RFC 9396 §9.1).
 	AuthorizationDetails string
 
+	ACR      string
+	AuthTime time.Time
+
 	// JTI, when set, is used as the token's unique id instead of a random
 	// one. The caller must guarantee it is unique (Issue fails on a
 	// collision); it exists so an issuer can derive the id from the grant
@@ -286,6 +289,12 @@ func (s *Service) Issue(ctx context.Context, p IssueParams) (AccessToken, error)
 		}
 		claims["authorization_details"] = details
 	}
+	if p.ACR != "" {
+		claims["acr"] = p.ACR
+	}
+	if !p.AuthTime.IsZero() {
+		claims["auth_time"] = p.AuthTime.Unix()
+	}
 	value, err := s.signer.Sign(ctx, claims)
 	if err != nil {
 		return AccessToken{}, oauth.ServerError(err)
@@ -344,6 +353,8 @@ type TokenInfo struct {
 	// AuthorizationDetails is the RFC 9396 §9.2 authorization_details array,
 	// or nil.
 	AuthorizationDetails []any
+	ACR                  string
+	AuthTime             time.Time
 }
 
 // VerifiedToken is the identity carried by a validated access token, for a
@@ -369,6 +380,9 @@ type VerifiedToken struct {
 
 	// Act is the RFC 8693 §4.1 delegation chain the token carries, or nil.
 	Act map[string]any
+
+	ACR      string
+	AuthTime time.Time
 }
 
 // MaxActDepth bounds how deeply a verified act claim may nest. It is a parse
@@ -428,6 +442,8 @@ type claims struct {
 	Details   []any
 	IssuedAt  time.Time
 	Expires   time.Time
+	ACR       string
+	AuthTime  time.Time
 }
 
 var errInvalidToken = errors.New("token: invalid access token")
@@ -536,6 +552,22 @@ func (s *Service) resolve(ctx context.Context, token string) (claims, error) {
 		c.Details = details
 	}
 
+	if raw, present := m["acr"]; present {
+		acr, ok := raw.(string)
+		if !ok || acr == "" {
+			return claims{}, errInvalidToken
+		}
+		c.ACR = acr
+	}
+
+	if raw, present := m["auth_time"]; present {
+		at, ok := numClaim(raw)
+		if !ok {
+			return claims{}, errInvalidToken
+		}
+		c.AuthTime = time.Unix(at, 0)
+	}
+
 	iat, ok := numClaim(m["iat"])
 	if !ok {
 		return claims{}, errInvalidToken
@@ -620,6 +652,8 @@ func (s *Service) VerifyAccessToken(ctx context.Context, token string) (Verified
 		X5tS256:       c.X5tS256,
 		UserDelegated: c.Delegated,
 		Act:           c.Act,
+		ACR:           c.ACR,
+		AuthTime:      c.AuthTime,
 	}, nil
 }
 
@@ -661,6 +695,8 @@ func (s *Service) Introspect(ctx context.Context, token string) (TokenInfo, erro
 		X5tS256:              c.X5tS256,
 		Act:                  c.Act,
 		AuthorizationDetails: c.Details,
+		ACR:                  c.ACR,
+		AuthTime:             c.AuthTime,
 		JTI:                  rec.JTI,
 		Issuer:               s.issuer,
 		Audience:             c.Audience,
@@ -790,6 +826,7 @@ type IDTokenParams struct {
 	// A zero value (non-browser grant, or a session that predates tracking)
 	// means no claim — never invent a value.
 	AuthTime time.Time
+	ACR      string
 }
 
 // IssueIDToken signs an OIDC Core 2 id_token: iss, sub, aud, iat, exp and,
@@ -817,6 +854,9 @@ func (s *Service) IssueIDToken(ctx context.Context, p IDTokenParams) (string, er
 	}
 	if !p.AuthTime.IsZero() {
 		claims["auth_time"] = p.AuthTime.Unix()
+	}
+	if p.ACR != "" {
+		claims["acr"] = p.ACR
 	}
 	idt, err := s.idSigner.Sign(ctx, claims)
 	if err != nil {

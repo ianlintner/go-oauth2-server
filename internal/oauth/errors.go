@@ -46,6 +46,10 @@ const (
 	// RFC 9449 §8 / §9: the proof lacks a current server-provided nonce.
 	CodeUseDPoPNonce Code = "use_dpop_nonce"
 
+	// RFC 9470 §2: the authenticated session's acr is not one of the requested
+	// acr_values, so the authorization cannot proceed.
+	CodeUnmetAuthenticationRequirements Code = "unmet_authentication_requirements"
+
 	// RFC 7591 §3.2.2 registration errors.
 	CodeInvalidRedirectURI    Code = "invalid_redirect_uri"
 	CodeInvalidClientMetadata Code = "invalid_client_metadata"
@@ -210,6 +214,12 @@ func AccessDenied(description string) *Error { return newError(CodeAccessDenied,
 
 // InvalidToken builds an RFC 6750 invalid_token error.
 func InvalidToken(description string) *Error { return newError(CodeInvalidToken, description) }
+
+// UnmetAuthenticationRequirements builds an RFC 9470
+// unmet_authentication_requirements error.
+func UnmetAuthenticationRequirements(description string) *Error {
+	return newError(CodeUnmetAuthenticationRequirements, description)
+}
 
 // InsufficientScope builds an RFC 6750 insufficient_scope error.
 func InsufficientScope(description string) *Error {

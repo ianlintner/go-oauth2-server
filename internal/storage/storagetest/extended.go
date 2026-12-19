@@ -20,7 +20,7 @@ func sampleDevice(dh, uh string) oauth.DeviceCode {
 func samplePushed(h string) oauth.PushedRequest {
 	return oauth.PushedRequest{
 		URIHash: h, ClientID: "client-a", RedirectURI: "https://client.example/callback",
-		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", AuthorizationDetails: `[{"type":"openid"}]`, Prompt: "none", MaxAge: 3600, HasMaxAge: true, ResponseMode: "form_post", ExpiresAt: ref.Add(time.Minute),
+		Scope: "read", State: "s", CodeChallenge: "challenge", Nonce: "n", AuthorizationDetails: `[{"type":"openid"}]`, Prompt: "none", MaxAge: 3600, HasMaxAge: true, ResponseMode: "form_post", ACRValues: "urn:example:acr:basic urn:mace:incommon:iap:silver", ExpiresAt: ref.Add(time.Minute),
 	}
 }
 
@@ -161,7 +161,7 @@ func testPushedRequests(t *testing.T, f Factory) {
 		mustNoErr(t, err, "get")
 		if got.ClientID != want.ClientID || got.RedirectURI != want.RedirectURI || got.Scope != want.Scope ||
 			got.State != want.State || got.CodeChallenge != want.CodeChallenge || got.Nonce != want.Nonce ||
-			got.AuthorizationDetails != want.AuthorizationDetails || got.Prompt != want.Prompt || got.MaxAge != want.MaxAge || got.HasMaxAge != want.HasMaxAge || got.ResponseMode != want.ResponseMode || !got.ExpiresAt.Equal(want.ExpiresAt) {
+			got.AuthorizationDetails != want.AuthorizationDetails || got.Prompt != want.Prompt || got.MaxAge != want.MaxAge || got.HasMaxAge != want.HasMaxAge || got.ResponseMode != want.ResponseMode || got.ACRValues != want.ACRValues || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("mismatch: %+v", got)
 		}
 	})
@@ -208,6 +208,34 @@ func testPushedRequests(t *testing.T, f Factory) {
 		wg.Wait()
 		if wins.Load() != 1 {
 			t.Fatalf("%d winners, want exactly 1", wins.Load())
+		}
+	})
+
+	t.Run("step-up acr columns round trip on users and codes", func(t *testing.T) {
+		s := newStore(t, f)
+		// users.acr_levels: the allowed ACR set a login may select from.
+		u := sampleUser("u-acr", "carol")
+		u.ACRLevels = []string{"urn:example:acr:basic", "urn:mace:incommon:iap:silver"}
+		mustNoErr(t, s.Users().Create(ctx, u), "create user")
+		got, err := s.Users().GetByUsername(ctx, "carol")
+		mustNoErr(t, err, "get user")
+		if !equalStrings(got.ACRLevels, u.ACRLevels) {
+			t.Fatalf("acr levels = %v, want %v", got.ACRLevels, u.ACRLevels)
+		}
+		// auth_codes.acr: copied from the session at issuance, empty means none.
+		c := sampleCode("acr-hash")
+		c.ACR = "urn:mace:incommon:iap:silver"
+		mustNoErr(t, s.AuthCodes().Create(ctx, c), "create code")
+		code, err := s.AuthCodes().Consume(ctx, "acr-hash", ref)
+		mustNoErr(t, err, "consume code")
+		if code.ACR != c.ACR {
+			t.Fatalf("code acr = %q, want %q", code.ACR, c.ACR)
+		}
+		mustNoErr(t, s.AuthCodes().Create(ctx, sampleCode("acr-legacy")), "create legacy code")
+		code, err = s.AuthCodes().Consume(ctx, "acr-legacy", ref)
+		mustNoErr(t, err, "consume legacy code")
+		if code.ACR != "" {
+			t.Fatalf("legacy code acr = %q, want empty (none)", code.ACR)
 		}
 	})
 }

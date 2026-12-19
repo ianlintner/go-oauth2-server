@@ -77,6 +77,26 @@ func testSessions(t *testing.T, f Factory) {
 		}
 	})
 
+	t.Run("acr round trips and empty means none", func(t *testing.T) {
+		s := newStore(t, f)
+		sess := sampleSession("s1", "alice")
+		sess.ACR = "urn:example:acr:silver"
+		mustNoErr(t, s.Sessions().Create(ctx, sess), "create")
+		got, err := s.Sessions().Get(ctx, "s1")
+		mustNoErr(t, err, "get")
+		if got.ACR != sess.ACR {
+			t.Fatalf("acr = %q, want %q", got.ACR, sess.ACR)
+		}
+		// A session recorded before ACR tracking (column default '') reads
+		// back as empty, i.e. no ACR.
+		mustNoErr(t, s.Sessions().Create(ctx, oauth.Session{ID: "s2", Username: "alice", PublicID: "p2", ExpiresAt: ref.Add(time.Hour)}), "create legacy")
+		got, err = s.Sessions().Get(ctx, "s2")
+		mustNoErr(t, err, "get legacy")
+		if got.ACR != "" {
+			t.Fatalf("legacy acr = %q, want empty (none)", got.ACR)
+		}
+	})
+
 	t.Run("unknown id or another username is not active", func(t *testing.T) {
 		s := newStore(t, f)
 		mustNoErr(t, s.Sessions().Create(ctx, sampleSession("s1", "alice")), "create")
