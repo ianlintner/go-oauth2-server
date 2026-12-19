@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -166,6 +167,10 @@ func TestMTLSListenerEndToEndWithSeedCA(t *testing.T) {
 		t.Fatalf("metadata = %v", meta)
 	}
 	_, _, caps := getJSON(t, f.plainBase+"/conformance/capabilities")
+	want := []any{"mtls", "storage-fault", "key-rotation", "step-up-acr-login", "step-up-protected-resource"}
+	if !reflect.DeepEqual(caps["capabilities"], want) {
+		t.Fatalf("capabilities = %v, want %v", caps, want)
+	}
 	if m, _ := caps["mtls"].(map[string]any); m["base_url"] != "https://127.0.0.1:8443" || caps["interface_version"] != float64(2) {
 		t.Fatalf("capabilities = %v", caps)
 	}
@@ -207,7 +212,8 @@ func TestMTLSDisabledAdvertisesStorageFaultAndKeyRotation(t *testing.T) {
 		t.Fatalf("advertised without a listener: %v", meta)
 	}
 	_, _, caps := getJSON(t, r.base+"/conformance/capabilities")
-	if c, _ := caps["capabilities"].([]any); len(c) != 2 || c[0] != "storage-fault" || c[1] != "key-rotation" {
+	want := []any{"storage-fault", "key-rotation", "step-up-acr-login", "step-up-protected-resource"}
+	if !reflect.DeepEqual(caps["capabilities"], want) {
 		t.Fatalf("capabilities = %v", caps)
 	}
 	if _, ok := caps["mtls"]; ok {

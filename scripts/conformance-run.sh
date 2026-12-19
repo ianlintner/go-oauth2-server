@@ -10,6 +10,9 @@
 #   CONFORMANCE_PROFILE=hardening
 #     - run the Go key-rotation scenarios with their own --sut-config,
 #       separately from the mTLS and logout fixtures.
+#   CONFORMANCE_PROFILE=resource
+#     - run the Go resource profile with its own step-up --sut-config,
+#       separately from the mTLS and logout fixtures.
 #
 #   CONFORMANCE_REPORT_PATH=/path/to/report.json
 #     - optional: forward the runner's --report to this exact file. Requires a
@@ -103,11 +106,13 @@ mtls_fixture_dir=""
 mtls_port=""
 ops=0
 hardening=0
+resource=0
 case "${CONFORMANCE_PROFILE:-}" in
   operations) ops=1 ;;
   hardening) hardening=1 ;;
+  resource) resource=1 ;;
 esac
-if { [ "$ops" -eq 1 ] || [ "$hardening" -eq 1 ]; } &&
+if { [ "$ops" -eq 1 ] || [ "$hardening" -eq 1 ] || [ "$resource" -eq 1 ]; } &&
    { [ "${OAUTH2_CONFORMANCE_MTLS_FIXTURES:-0}" != 0 ] || [ "${OAUTH2_CONFORMANCE_LOGOUT_FIXTURES:-0}" != 0 ]; }; then
   echo "$CONFORMANCE_PROFILE cannot be combined with mTLS or logout opt-ins: --sut-config has one owner" >&2
   exit 1
@@ -240,6 +245,12 @@ if [ "$hardening" -eq 1 ]; then
   [ -f "$hardening_config" ] || { echo "missing $hardening_config" >&2; exit 1; }
   sut_config_flag=(--sut-config "$hardening_config")
 fi
+if [ "$resource" -eq 1 ]; then
+  [ "$sut" = go ] || { echo "resource requires SUT=go" >&2; exit 1; }
+  resource_config="$repo_root/conformance/sut-config.resource.yaml"
+  [ -f "$resource_config" ] || { echo "missing $resource_config" >&2; exit 1; }
+  sut_config_flag=(--sut-config "$resource_config")
+fi
 issuer="$(sed -n 's/^issuer:[[:space:]]*//p' "$work/seed.yaml")"
 [ -n "$issuer" ] || { echo "seed.yaml has no issuer" >&2; exit 1; }
 if [ "$logout" -eq 1 ]; then
@@ -261,10 +272,12 @@ if [ "$ops" -eq 1 ]; then
   profiles=(operations)
 elif [ "$hardening" -eq 1 ]; then
   profiles=(hardening)
+elif [ "$resource" -eq 1 ]; then
+  profiles=(resource)
 elif [ -n "${CONFORMANCE_PROFILE:-}" ]; then
   case "$CONFORMANCE_PROFILE" in
     core|token-lifecycle|oidc-basic|extended-grants|sender-constrained) profiles=("$CONFORMANCE_PROFILE") ;;
-    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations, hardening)" >&2; exit 1 ;;
+    *) echo "CONFORMANCE_PROFILE must be one of: ${profiles[*]} (or operations, hardening, resource)" >&2; exit 1 ;;
   esac
 fi
 

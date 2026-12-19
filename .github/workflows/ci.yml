@@ -121,3 +121,11 @@ jobs:
         run: |
           scripts/conformance-run.sh .contract
           jq -e '. as $r | $r.verdict == "pass" and ($r.contract | length) > 0 and ($r.results | length) > 0 and ($r.results | map(select(.status == "stable" and .outcome != "pass")) | length) == 0 and ($r.results | map(select(.outcome == "fail")) | length) == 0 and (["hardening.key-strength.rsa-3072-default","hardening.jwks.new-tokens-use-new-kid"] | all(. as $id | any($r.results[]; .id == $id and .outcome == "pass")))' "${{ runner.temp }}/hardening-report.json"
+
+      - name: Run resource conformance profile
+        env:
+          CONFORMANCE_PROFILE: resource
+          CONFORMANCE_REPORT_PATH: ${{ runner.temp }}/resource-report.json
+        run: |
+          scripts/conformance-run.sh .contract
+          jq -e '.verdict == "pass" and .executed == 35 and .failed == 0 and .passed >= 34 and ([.results[].id] | unique | length) == 35 and ([.results[] | select(.status == "stable" and .outcome == "pass")] | length) == 18 and all(.results[]; .outcome == "pass" or (.id == "resource.indicators.client-credentials-invalid-target-unregistered" and .outcome == "deferred"))' "${{ runner.temp }}/resource-report.json"

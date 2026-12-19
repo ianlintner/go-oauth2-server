@@ -50,8 +50,8 @@ func TestStorageFaultCapabilityAdvertised(t *testing.T) {
 		mtls bool
 		want []string
 	}{
-		{"without mtls", false, []string{"storage-fault"}},
-		{"with mtls", true, []string{"mtls", "storage-fault"}},
+		{"without mtls", false, []string{"storage-fault", "step-up-acr-login", "step-up-protected-resource"}},
+		{"with mtls", true, []string{"mtls", "storage-fault", "step-up-acr-login", "step-up-protected-resource"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newFaultEnv(true, tc.mtls)

@@ -216,6 +216,7 @@ func New(d Deps) http.Handler {
 			mux.HandleFunc("/connect/register/", h.clientConfiguration)
 		}
 		if d.Conformance {
+			mux.HandleFunc("GET /conformance/protected", h.stepUpProtected)
 			// The device grant needs the verification page, which needs a
 			// resource-owner login; both exist only here, so the grant is
 			// fail-closed (404, not advertised) elsewhere.

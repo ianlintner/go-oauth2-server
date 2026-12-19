@@ -46,7 +46,7 @@ func capabilities(mtlsBaseURL string, providerBaseURLConfigurable, keyRotation b
 	if keyRotation {
 		caps = append(caps, "key-rotation")
 	}
-	body["capabilities"] = caps
+	body["capabilities"] = append(caps, "step-up-acr-login", "step-up-protected-resource")
 	return func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, body)
 	}

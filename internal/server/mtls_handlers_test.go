@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -413,7 +414,8 @@ func TestConformanceCapabilities(t *testing.T) {
 		t.Fatalf("doc = %v", doc)
 	}
 	caps, _ := doc["capabilities"].([]any)
-	if len(caps) != 2 || caps[0] != "mtls" || caps[1] != "storage-fault" {
+	want := []any{"mtls", "storage-fault", "step-up-acr-login", "step-up-protected-resource"}
+	if !reflect.DeepEqual(caps, want) {
 		t.Fatalf("capabilities = %v", caps)
 	}
 	if m, _ := doc["mtls"].(map[string]any); m["base_url"] != "https://127.0.0.1:8443" {
@@ -422,7 +424,7 @@ func TestConformanceCapabilities(t *testing.T) {
 
 	off := newTokenEnv(t) // conformance mode, no mTLS listener
 	doc = jsonBody(t, off.get("/conformance/capabilities"))
-	if caps, _ := doc["capabilities"].([]any); len(caps) != 1 || caps[0] != "storage-fault" {
+	if caps := doc["capabilities"]; !reflect.DeepEqual(caps, want[1:]) {
 		t.Fatalf("capabilities without listener = %v", caps)
 	}
 	if _, ok := doc["mtls"]; ok {
