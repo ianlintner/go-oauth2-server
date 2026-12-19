@@ -1000,10 +1000,30 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 		grantID = rotated.FamilyID
 	}
 	// The replacement access token keeps the resource owner's step-up context
-	// (RFC 9470 §2): the acr/auth_time recorded on the family at issuance are
-	// carried unchanged along rotation, so a refreshed token never loses its
-	// acr/auth_time claims.
-	return s.issueTokensWithStepUp(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", familyStart, true, rec.ACR, rec.AuthTime)
+	// (RFC 9470 §2). A refresh token snapshots the acr/auth_time recorded on
+	// its family at issuance, but a later step-up re-authentication raises the
+	// owner's current assurance level; a rotation that reused only the snapshot
+	// would keep minting tokens at the pre-step-up (lower) acr indefinitely.
+	// So re-derive the owner's current step-up context from their most recent
+	// live session: when a live session exists it is authoritative (its acr and
+	// auth_time are at least as fresh as the family's), and when none is live
+	// (logged out, revoked, or a family that predates sessions) the family's
+	// recorded context is preserved unchanged. A live session with an empty acr
+	// (a production login that never named one) must not erase a recorded acr,
+	// so its empty acr falls back to the family's recorded value.
+	acr, authTime := rec.ACR, rec.AuthTime
+	if rec.UserID != "" {
+		if u, err := s.store.Users().GetByID(ctx, rec.UserID); err == nil {
+			if liveACR, liveAuthTime, ok, err := s.store.Sessions().LatestStepUpForUser(ctx, u.Username, s.clock.Now()); err != nil {
+				return TokenResponse{}, oauth.ServerError(err)
+			} else if ok && (liveACR != "" || rec.ACR == "") {
+				acr, authTime = liveACR, liveAuthTime
+			}
+		} else if !errors.Is(err, oauth.ErrNotFound) {
+			return TokenResponse{}, oauth.ServerError(err)
+		}
+	}
+	return s.issueTokensWithStepUp(ctx, client, rec.UserID, scope, audience, details, true, grantID, rotated.FamilyID, "", familyStart, true, acr, authTime)
 }
 
 // issueTokens mints an access token and, when withRefresh is true, a refresh

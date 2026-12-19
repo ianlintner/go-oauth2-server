@@ -261,9 +261,7 @@ func boolInt(b bool) int {
 type userRepo struct{ db execer }
 
 func (r *userRepo) Create(ctx context.Context, u oauth.User) error {
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO users (id, username, password_hash, email, scopes, acr_levels) VALUES (?, ?, ?, ?, ?, ?)`,
-		u.ID, u.Username, u.PasswordHash, u.Email, encodeList(u.Scopes), encodeList(u.ACRLevels))
+	_, err := r.db.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, email, scopes, acr_levels) VALUES (?, ?, ?, ?, ?, ?)`, u.ID, u.Username, u.PasswordHash, u.Email, encodeList(u.Scopes), encodeList(u.ACRLevels))
 	return createErr(err)
 }
 
@@ -273,8 +271,7 @@ func (r *userRepo) GetByUsername(ctx context.Context, username string) (oauth.Us
 		scopes string
 		acrs   string
 	)
-	err := r.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, email, scopes, acr_levels FROM users WHERE username = ?`, username).
+	err := r.db.QueryRowContext(ctx, `SELECT id, username, password_hash, email, scopes, acr_levels FROM users WHERE username = ?`, username).
 		Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Email, &scopes, &acrs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.User{}, oauth.ErrNotFound
@@ -304,17 +301,14 @@ func (r *userRepo) GetByEmail(ctx context.Context, email string) (oauth.User, er
 type sessionRepo struct{ db execer }
 
 func (r *sessionRepo) Create(ctx context.Context, s oauth.Session) error {
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, public_sid, username, expires_at, auth_time, acr) VALUES (?, ?, ?, ?, ?, ?)`,
-		s.ID, s.PublicID, s.Username, nanos(s.ExpiresAt), nanosOrZero(s.AuthTime), s.ACR)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO sessions (id, public_sid, username, expires_at, auth_time, acr) VALUES (?, ?, ?, ?, ?, ?)`, s.ID, s.PublicID, s.Username, nanos(s.ExpiresAt), nanosOrZero(s.AuthTime), s.ACR)
 	return createErr(err)
 }
 
 func (r *sessionRepo) Get(ctx context.Context, id string) (oauth.Session, error) {
 	var s oauth.Session
 	var expires, authTime int64
-	err := r.db.QueryRowContext(ctx,
-		`SELECT id, public_sid, username, expires_at, auth_time, acr FROM sessions WHERE id = ?`, id).
+	err := r.db.QueryRowContext(ctx, `SELECT id, public_sid, username, expires_at, auth_time, acr FROM sessions WHERE id = ?`, id).
 		Scan(&s.ID, &s.PublicID, &s.Username, &expires, &authTime, &s.ACR)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.Session{}, oauth.ErrNotFound
@@ -324,8 +318,7 @@ func (r *sessionRepo) Get(ctx context.Context, id string) (oauth.Session, error)
 	}
 	s.ExpiresAt = fromNanos(expires)
 	s.AuthTime = fromNanosOrZero(authTime)
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT client_id FROM session_clients WHERE session_id = ? ORDER BY first_seen, client_id`, id)
+	rows, err := r.db.QueryContext(ctx, `SELECT client_id FROM session_clients WHERE session_id = ? ORDER BY first_seen, client_id`, id)
 	if err != nil {
 		return oauth.Session{}, err
 	}
@@ -357,9 +350,7 @@ func (r *sessionRepo) RecordClient(ctx context.Context, id, clientID string, at 
 
 func (r *sessionRepo) Active(ctx context.Context, id, username string, now time.Time) (bool, error) {
 	var one int
-	err := r.db.QueryRowContext(ctx,
-		`SELECT 1 FROM sessions WHERE id = ? AND username = ? AND revoked_at IS NULL AND expires_at > ?`,
-		id, username, nanos(now)).Scan(&one)
+	err := r.db.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id = ? AND username = ? AND revoked_at IS NULL AND expires_at > ?`, id, username, nanos(now)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -367,15 +358,24 @@ func (r *sessionRepo) Active(ctx context.Context, id, username string, now time.
 }
 
 func (r *sessionRepo) Revoke(ctx context.Context, id string, now time.Time) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nanos(now), id)
+	_, err := r.db.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nanos(now), id)
 	return err
 }
 
 func (r *sessionRepo) RevokeAllForUser(ctx context.Context, username string, now time.Time) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE sessions SET revoked_at = ? WHERE username = ? AND revoked_at IS NULL`, nanos(now), username)
+	_, err := r.db.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE username = ? AND revoked_at IS NULL`, nanos(now), username)
 	return err
+}
+
+// LatestStepUpForUser returns acr/auth_time of username's latest live session, ok=false when none.
+func (r *sessionRepo) LatestStepUpForUser(ctx context.Context, username string, now time.Time) (string, time.Time, bool, error) {
+	var acr string
+	var authTime int64
+	err := r.db.QueryRowContext(ctx, `SELECT acr, auth_time FROM sessions WHERE username = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY auth_time DESC LIMIT 1`, username, nanos(now)).Scan(&acr, &authTime)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", time.Time{}, false, err
+	}
+	return acr, fromNanosOrZero(authTime), err == nil, nil
 }
 
 // --- authorization codes ---

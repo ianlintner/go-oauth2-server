@@ -30,7 +30,6 @@ const (
 	acrSilver = "urn:mace:incommon:iap:silver"
 )
 
-// stepupEnv is a self-contained conformance harness with a token service and a user whose acr_levels are persisted.
 type stepupEnv struct {
 	h      http.Handler
 	store  oauth.Store
@@ -61,6 +60,7 @@ func (e *stepupEnv) post(t *testing.T, target, clientID, form string) *httptest.
 	e.h.ServeHTTP(rec, r)
 	return rec
 }
+
 func newStepupEnv(t *testing.T, conformance bool) *stepupEnv {
 	t.Helper()
 	st, err := sqlite.Open(sqlite.MemoryDSN)
@@ -101,6 +101,7 @@ func newStepupEnv(t *testing.T, conformance bool) *stepupEnv {
 	deps := server.Deps{Service: svc, Sessions: sess, Issuer: issuer, Conformance: conformance, Tokens: tokens, ACRValuesSupported: []string{acrBasic, acrSilver}}
 	return &stepupEnv{h: server.New(deps), store: st, clock: clk, sess: sess, tokens: tokens}
 }
+
 func (e *stepupEnv) login(t *testing.T, acr string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := "username=alice&password=test-only-password"
@@ -109,6 +110,7 @@ func (e *stepupEnv) login(t *testing.T, acr string) *httptest.ResponseRecorder {
 	}
 	return e.post(t, "/auth/login", "", body)
 }
+
 func (e *stepupEnv) loginCookie(t *testing.T, acr string) reqOpt {
 	t.Helper()
 	rec := e.login(t, acr)
@@ -121,9 +123,12 @@ func (e *stepupEnv) loginCookie(t *testing.T, acr string) reqOpt {
 	}
 	return cookie(cs[0].Name + "=" + cs[0].Value)
 }
-func (e *stepupEnv) mint(t *testing.T) (access, id, refresh string) {
+
+func (e *stepupEnv) mint(t *testing.T) (access, id, refresh string) { return e.mintAt(t, acrSilver) }
+
+func (e *stepupEnv) mintAt(t *testing.T, acr string) (access, id, refresh string) {
 	t.Helper()
-	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"scope": "openid"}), e.loginCookie(t, acrSilver))
+	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"scope": "openid"}), e.loginCookie(t, acr))
 	if rec.Code != http.StatusFound {
 		t.Fatalf("authorize = %d %q", rec.Code, rec.Body.String())
 	}
@@ -139,6 +144,7 @@ func (e *stepupEnv) mint(t *testing.T) (access, id, refresh string) {
 	must(t, json.Unmarshal(trr.Body.Bytes(), &body))
 	return body["access_token"].(string), body["id_token"].(string), body["refresh_token"].(string)
 }
+
 func (e *stepupEnv) introspect(t *testing.T, clientID, token string, jwtResp bool) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader("token="+url.QueryEscape(token)))
@@ -151,15 +157,30 @@ func (e *stepupEnv) introspect(t *testing.T, clientID, token string, jwtResp boo
 	e.h.ServeHTTP(rec, r)
 	return rec
 }
+
 func basicAuth(clientID string) string {
 	return base64.StdEncoding.EncodeToString([]byte(clientID + ":test-only-secret"))
 }
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
+
+// refreshBody posts a refresh_token grant and returns the rotated access token.
+func refreshBody(e *stepupEnv, t *testing.T, rt string) string {
+	t.Helper()
+	trr := e.post(t, "/oauth/token", "client-a", "grant_type=refresh_token&refresh_token="+url.QueryEscape(rt))
+	if trr.Code != http.StatusOK {
+		t.Fatalf("refresh = %d %q", trr.Code, trr.Body.String())
+	}
+	var body map[string]any
+	must(t, json.Unmarshal(trr.Body.Bytes(), &body))
+	return body["access_token"].(string)
+}
+
 func TestStepUpDiscoveryPublishesACRValuesSupportedAndAcrClaim(t *testing.T) {
 	e := newStepupEnv(t, true)
 	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
@@ -177,6 +198,7 @@ func TestStepUpDiscoveryPublishesACRValuesSupportedAndAcrClaim(t *testing.T) {
 	}
 	t.Fatalf("claims_supported missing \"acr\": %v", claims)
 }
+
 func TestStepUpLoginFormAcceptsListedACRAndRejectsUnlisted(t *testing.T) {
 	e := newStepupEnv(t, true)
 	rec := e.login(t, acrSilver)
@@ -196,17 +218,18 @@ func TestStepUpLoginFormAcceptsListedACRAndRejectsUnlisted(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("unlisted acr login = %d, want 302", rec.Code)
 	}
-	loc := location(t, rec)
-	if loc.Path != "/auth/login" || loc.Query().Get("error") == "" {
+	if loc := location(t, rec); loc.Path != "/auth/login" || loc.Query().Get("error") == "" {
 		t.Fatalf("refusal redirect = %q, want /auth/login with error=", loc.String())
 	}
 }
+
 func TestStepUpProductionFormCannotSelectACR(t *testing.T) {
 	e := newStepupEnv(t, false)
 	if rec := e.do(t, http.MethodPost, "/auth/login"); rec.Code == http.StatusOK || rec.Code == http.StatusFound {
 		t.Fatalf("production login = %d, want disabled", rec.Code)
 	}
 }
+
 func TestStepUpAuthorizeEnforcesACRValues(t *testing.T) {
 	e := newStepupEnv(t, true)
 	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"acr_values": acrSilver}), e.loginCookie(t, acrSilver))
@@ -222,6 +245,7 @@ func TestStepUpAuthorizeEnforcesACRValues(t *testing.T) {
 		t.Fatalf("refusal missing state/iss: %q", loc.String())
 	}
 }
+
 func TestStepUpTokensCarryACRAndAuthTime(t *testing.T) {
 	e := newStepupEnv(t, true)
 	ctx := context.Background()
@@ -240,7 +264,6 @@ func TestStepUpTokensCarryACRAndAuthTime(t *testing.T) {
 	if intro["acr"] != acrSilver || int64(intro["auth_time"].(float64)) != authTime {
 		t.Fatalf("introspect acr=%v auth_time=%v, want %q %d", intro["acr"], intro["auth_time"], acrSilver, authTime)
 	}
-	// RFC 9701 signed JWS introspection carries the same claims.
 	rec := e.introspect(t, "client-a", at, true)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("signed introspect = %d %q", rec.Code, rec.Body.String())
@@ -255,6 +278,7 @@ func TestStepUpTokensCarryACRAndAuthTime(t *testing.T) {
 		t.Fatalf("signed introspect acr=%v auth_time=%v", inner["acr"], inner["auth_time"])
 	}
 }
+
 func TestStepUpClientCredentialsTokensCarryNeitherACRNorAuthTime(t *testing.T) {
 	e := newStepupEnv(t, true)
 	rec := e.post(t, "/oauth/token", "client-cc", "grant_type=client_credentials&scope=read")
@@ -274,6 +298,7 @@ func TestStepUpClientCredentialsTokensCarryNeitherACRNorAuthTime(t *testing.T) {
 		t.Fatalf("client_credentials introspection leaked auth_time: %v", intro)
 	}
 }
+
 func TestStepUpReauthLeavesOldTokenAuthTimeUnchanged(t *testing.T) {
 	e := newStepupEnv(t, true)
 	ctx := context.Background()
@@ -298,26 +323,128 @@ func TestStepUpReauthLeavesOldTokenAuthTimeUnchanged(t *testing.T) {
 		t.Fatalf("old token introspection auth_time = %v err=%v", in.AuthTime, err)
 	}
 }
+
+// Rotating after a plain clock advance (no re-login) keeps the original acr and
+// auth_time pinned at session issuance, never the refresh time.
 func TestStepUpRefreshRetainsACRAndAuthTime(t *testing.T) {
 	e := newStepupEnv(t, true)
 	ctx := context.Background()
 	firstAuth := e.clock.t
 	_, _, rt := e.mint(t)
-	// Advance the clock: the rotated access token must keep the ORIGINAL
-	// auth_time (pinned at session issuance), never the refresh time.
 	e.clock.t = firstAuth.Add(time.Hour)
-	trr := e.post(t, "/oauth/token", "client-a", "grant_type=refresh_token&refresh_token="+url.QueryEscape(rt))
-	if trr.Code != http.StatusOK {
-		t.Fatalf("refresh = %d %q", trr.Code, trr.Body.String())
-	}
-	var body map[string]any
-	must(t, json.Unmarshal(trr.Body.Bytes(), &body))
-	at := body["access_token"].(string)
-	vt, err := e.tokens.VerifyAccessToken(ctx, at)
+	vt, err := e.tokens.VerifyAccessToken(ctx, refreshBody(e, t, rt))
 	if err != nil || vt.ACR != acrSilver || !vt.AuthTime.Equal(firstAuth) {
 		t.Fatalf("refreshed token acr=%q auth_time=%v err=%v, want %q @ %v", vt.ACR, vt.AuthTime, err, acrSilver, firstAuth)
 	}
 	if vt.AuthTime.Equal(e.clock.t) {
 		t.Fatalf("refreshed token auth_time=%v equals refresh time, want original %v", vt.AuthTime, firstAuth)
+	}
+}
+
+// A step-up re-login raises the owner's current acr; refreshing an older family
+// must mint at the CURRENT (higher) acr/auth_time, not the stale snapshot.
+func TestStepUpRefreshAfterStepUpReflectsCurrentACR(t *testing.T) {
+	e := newStepupEnv(t, true)
+	ctx := context.Background()
+	firstAuth := e.clock.t
+	_, _, rt := e.mintAt(t, acrBasic)
+	e.clock.t = firstAuth.Add(time.Hour)
+	if rec := e.login(t, acrSilver); rec.Code >= 400 {
+		t.Fatalf("step-up login = %d %q", rec.Code, rec.Body.String())
+	}
+	vt, err := e.tokens.VerifyAccessToken(ctx, refreshBody(e, t, rt))
+	if err != nil || vt.ACR != acrSilver || !vt.AuthTime.Equal(e.clock.t) {
+		t.Fatalf("rotated token acr=%q auth_time=%v err=%v, want %q @ %v", vt.ACR, vt.AuthTime, err, acrSilver, e.clock.t)
+	}
+}
+
+// With no live session left, refresh preserves the family's recorded context.
+func TestStepUpRefreshPreservesContextWithoutLiveSession(t *testing.T) {
+	e := newStepupEnv(t, true)
+	ctx := context.Background()
+	firstAuth := e.clock.t
+	_, _, rt := e.mintAt(t, acrBasic)
+	must(t, e.store.Sessions().RevokeAllForUser(ctx, "alice", e.clock.t.Add(time.Second)))
+	e.clock.t = firstAuth.Add(time.Hour)
+	vt, err := e.tokens.VerifyAccessToken(ctx, refreshBody(e, t, rt))
+	if err != nil || vt.ACR != acrBasic || !vt.AuthTime.Equal(firstAuth) {
+		t.Fatalf("rotated token acr=%q auth_time=%v err=%v, want %q @ %v", vt.ACR, vt.AuthTime, err, acrBasic, firstAuth)
+	}
+}
+
+func TestParseACRValues(t *testing.T) {
+	cases := []struct {
+		in, want string
+		err      bool
+	}{
+		{"", "", false},
+		{acrBasic, acrBasic, false},
+		{acrBasic + " " + acrSilver, acrBasic + " " + acrSilver, false},
+		{" " + acrBasic, "", true},
+		{acrBasic + " ", "", true},
+		{acrBasic + "  " + acrSilver, "", true},
+		{acrBasic + "\t" + acrSilver, "", true},
+		{acrBasic + " \xc3\xa9", "", true},
+	}
+	for _, c := range cases {
+		got, err := authcode.ParseACRValues(c.in)
+		if (err != nil) != c.err {
+			t.Fatalf("ParseACRValues(%q) err=%v, want err=%v", c.in, err, c.err)
+		}
+		if !c.err {
+			want := strings.Fields(c.want)
+			if len(got) != len(want) {
+				t.Fatalf("ParseACRValues(%q) = %v, want %v", c.in, got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("ParseACRValues(%q) = %v, want %v", c.in, got, want)
+				}
+			}
+		}
+	}
+}
+
+// A malformed acr_values is refused with invalid_request before any session is
+// consulted.
+func TestStepUpAuthorizeMalformedACRValues(t *testing.T) {
+	e := newStepupEnv(t, true)
+	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"acr_values": acrBasic + "  " + acrSilver}))
+	if loc := location(t, rec); loc.Query().Get("error") != "invalid_request" {
+		t.Fatalf("malformed acr_values = %d %q, want invalid_request redirect", rec.Code, loc.String())
+	}
+}
+
+// A pushed request carries acr_values through to authorizePushed, which refuses
+// an unsatisfied acr with unmet_authentication_requirements + state + iss.
+func TestStepUpPARACRValuesEnforced(t *testing.T) {
+	e := newStepupEnv(t, true)
+	rec := e.post(t, "/oauth/par", "client-a", authQuery("client-a", callback, map[string]string{"acr_values": acrSilver}))
+	if rec.Code != 201 && rec.Code != 200 {
+		t.Fatalf("par = %d %q", rec.Code, rec.Body.String())
+	}
+	ru := jsonBody(t, rec)["request_uri"].(string)
+	rec = e.do(t, http.MethodGet, "/oauth/authorize?client_id=client-a&request_uri="+url.QueryEscape(ru), e.loginCookie(t, acrBasic))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Query().Get("error") != "unmet_authentication_requirements" {
+		t.Fatalf("pushed authorize = %d %q", rec.Code, loc.String())
+	}
+	if loc.Query().Get("state") != "s1" || loc.Query().Get("iss") != issuer {
+		t.Fatalf("pushed refusal missing state/iss: %q", loc.String())
+	}
+}
+
+// acr_values survives the login round trip: the login redirect's return_query
+// carries it so the post-login continuation re-enforces it.
+func TestStepUpACRValuesSurvivesLoginContinuation(t *testing.T) {
+	e := newStepupEnv(t, true)
+	rec := e.do(t, http.MethodGet, "/oauth/authorize?"+authQuery("client-a", callback, map[string]string{"acr_values": acrSilver}))
+	loc := location(t, rec)
+	if rec.Code != http.StatusFound || loc.Path != "/auth/login" {
+		t.Fatalf("unauth authorize = %d %q, want login redirect", rec.Code, loc.String())
+	}
+	rq := loc.Query().Get("return_query")
+	if rq == "" || !strings.Contains(rq, url.QueryEscape("acr_values")+"="+url.QueryEscape(acrSilver)) {
+		t.Fatalf("return_query = %q, want acr_values carried", rq)
 	}
 }

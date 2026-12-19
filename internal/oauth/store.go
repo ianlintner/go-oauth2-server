@@ -430,6 +430,10 @@ type SessionRepository interface {
 	Revoke(ctx context.Context, id string, now time.Time) error
 	// RevokeAllForUser ends every live session of username.
 	RevokeAllForUser(ctx context.Context, username string, now time.Time) error
+	// LatestStepUpForUser returns the acr/auth_time of username's latest live
+	// session, ok=false when none is live (refresh rotation re-derives the
+	// owner's current step-up context from it).
+	LatestStepUpForUser(ctx context.Context, username string, now time.Time) (acr string, authTime time.Time, ok bool, err error)
 }
 
 // AuthCodeRepository stores one-time authorization codes.
