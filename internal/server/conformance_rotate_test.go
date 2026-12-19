@@ -77,12 +77,13 @@ func TestRotationGates(t *testing.T) {
 
 func TestRotationCapabilities(t *testing.T) {
 	deps := server.Deps{Conformance: true, MTLSBaseURL: "https://127.0.0.1:8443", ProviderBaseURLConfigurable: true}
-	want := []any{"mtls", "provider-base-url-configurable", "storage-fault"}
 	for _, enabled := range []bool{false, true} {
+		want := []any{"mtls", "provider-base-url-configurable", "storage-fault"}
 		if enabled {
 			deps.KeyRotator = &recordingRotator{}
 			want = append(want, "key-rotation")
 		}
+		want = append(want, "step-up-acr-login", "step-up-protected-resource")
 		rec := httptest.NewRecorder()
 		server.New(deps).ServeHTTP(rec, httptest.NewRequest("GET", "/conformance/capabilities", nil))
 		doc := jsonBody(t, rec)

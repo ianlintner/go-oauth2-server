@@ -16,8 +16,8 @@ func TestProviderBaseURLCapabilityAdvertisement(t *testing.T) {
 		active bool
 		want   []string
 	}{
-		{"inactive", false, []string{"storage-fault"}},
-		{"active", true, []string{"provider-base-url-configurable", "storage-fault"}},
+		{"inactive", false, []string{"storage-fault", "step-up-acr-login", "step-up-protected-resource"}},
+		{"active", true, []string{"provider-base-url-configurable", "storage-fault", "step-up-acr-login", "step-up-protected-resource"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := server.New(server.Deps{
