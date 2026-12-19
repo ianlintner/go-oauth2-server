@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -49,9 +50,7 @@ func audOf(t *testing.T, e *tokenEnv, accessToken string) any {
 	t.Helper()
 	rec := e.postForm("/oauth/introspect", "token="+accessToken, basic("client-res", "res-secret"))
 	body := jsonBody(t, rec)
-	if body["active"] != true {
-		t.Fatalf("token inactive: %v", body)
-	}
+	if body["active"] != true { t.Fatalf("token inactive: %v", body) }
 	return body["aud"]
 }
 
@@ -59,9 +58,7 @@ func TestClientCredentialsAudienceDefaultsToIssuer(t *testing.T) {
 	e := newTokenEnv(t)
 	addResourceClient(t, e)
 	rec := e.postForm("/oauth/token", "grant_type=client_credentials", basic("client-res", "res-secret"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
+	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	at, _ := jsonBody(t, rec)["access_token"].(string)
 	if got := audOf(t, e, at); got != issuer {
 		t.Fatalf("aud = %v, want %q", got, issuer)
@@ -72,9 +69,7 @@ func TestClientCredentialsHonoursPermittedResource(t *testing.T) {
 	e := newTokenEnv(t)
 	addResourceClient(t, e)
 	rec := e.postForm("/oauth/token", "grant_type=client_credentials&resource="+url.QueryEscape(resA), basic("client-res", "res-secret"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
+	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	at, _ := jsonBody(t, rec)["access_token"].(string)
 	if got := audOf(t, e, at); got != resA {
 		t.Fatalf("aud = %v, want %q", got, resA)
@@ -95,9 +90,7 @@ func TestResourceIsRefusedNeverIgnored(t *testing.T) {
 		"not a uri":    "not a uri",
 	} {
 		rec := e.postForm("/oauth/token", "grant_type=client_credentials&resource="+url.QueryEscape(res), basic("client-res", "res-secret"))
-		if rec.Code != http.StatusBadRequest || jsonBody(t, rec)["error"] != "invalid_target" {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+		if rec.Code != http.StatusBadRequest || jsonBody(t, rec)["error"] != "invalid_target" { t.Fatalf("%q: %d %s", name, rec.Code, rec.Body.String()) }
 	}
 }
 
@@ -148,9 +141,7 @@ func TestAuthorizationCodeCarriesResourceToTokenAndRefresh(t *testing.T) {
 		t.Fatalf("%d %s", bad.Code, bad.Body.String())
 	}
 	rec = e.postForm("/oauth/token", codeForm(code), basic("client-res", "res-secret"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
+	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	body := jsonBody(t, rec)
 	at, _ := body["access_token"].(string)
 	rt, _ := body["refresh_token"].(string)
@@ -165,9 +156,7 @@ func TestAuthorizationCodeCarriesResourceToTokenAndRefresh(t *testing.T) {
 	}
 	// ...and an omitted resource keeps the bound one.
 	rec = e.postForm("/oauth/token", "grant_type=refresh_token&refresh_token="+rt, basic("client-res", "res-secret"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
+	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	at2, _ := jsonBody(t, rec)["access_token"].(string)
 	if got := audOf(t, e, at2); got != resA {
 		t.Fatalf("refreshed aud = %v, want %q", got, resA)
@@ -179,9 +168,7 @@ func TestAuthorizeRefusesAResourceTheClientMayNotRequest(t *testing.T) {
 	addResourceClient(t, e)
 	c := e.login(t)
 	rec := e.get("/oauth/authorize?"+authQuery("client-res", callback, map[string]string{"resource": resB}), cookie(c))
-	if rec.Code != http.StatusFound {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
+	if rec.Code != http.StatusFound { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	if got := location(t, rec).Query().Get("error"); got != "invalid_target" {
 		t.Fatalf("error = %q in %q", got, rec.Header().Get("Location"))
 	}
@@ -206,18 +193,14 @@ func TestResourceSurvivesTheLoginRoundTrip(t *testing.T) {
 func addMultiResourceClient(t *testing.T, e *tokenEnv) {
 	t.Helper()
 	h, _ := secret.Hash(oauth.CryptoRandom{}, "multi-secret")
-	if err := e.store.Clients().Create(context.Background(), oauth.Client{
+	err := e.store.Clients().Create(context.Background(), oauth.Client{
 		ID: "client-multi", SecretHash: h, AuthMethod: "client_secret_basic",
-		RedirectURIs: []string{callback},
-		GrantTypes:   []string{"authorization_code", "refresh_token", "client_credentials"},
-		Resources:    []string{resA, resB},
-	}); err != nil {
-		t.Fatal(err)
-	}
+		RedirectURIs: []string{callback}, GrantTypes: []string{"authorization_code", "refresh_token", "client_credentials"},
+		Resources: []string{resA, resB},
+	})
+	if err != nil { t.Fatal(err) }
 	pw, _ := secret.Hash(oauth.CryptoRandom{}, "test-only-password")
-	if err := e.store.Users().Create(context.Background(), oauth.User{ID: "user-1", Username: "alice", PasswordHash: pw}); err != nil {
-		t.Fatal(err)
-	}
+	if err := e.store.Users().Create(context.Background(), oauth.User{ID: "user-1", Username: "alice", PasswordHash: pw}); err != nil { t.Fatal(err) }
 	approveClient(t, e.store, "user-1", "client-multi")
 }
 
@@ -225,9 +208,7 @@ func audList(t *testing.T, e *tokenEnv, accessToken string) []string {
 	t.Helper()
 	rec := e.postForm("/oauth/introspect", "token="+accessToken, basic("client-multi", "multi-secret"))
 	body := jsonBody(t, rec)
-	if body["active"] != true {
-		t.Fatalf("token inactive: %v", body)
-	}
+	if body["active"] != true { t.Fatalf("token inactive: %v", body) }
 	switch v := body["aud"].(type) {
 	case string:
 		return []string{v}
@@ -235,9 +216,7 @@ func audList(t *testing.T, e *tokenEnv, accessToken string) []string {
 		var out []string
 		for _, item := range v {
 			s, ok := item.(string)
-			if !ok {
-				t.Fatalf("non-string aud element: %v", item)
-			}
+			if !ok { t.Fatalf("non-string aud element: %v", item) }
 			out = append(out, s)
 		}
 		return out
@@ -257,9 +236,7 @@ func TestClientCredentialsMultipleResources(t *testing.T) {
 	rec := e.postForm("/oauth/token", "grant_type=client_credentials&"+twoResources(), basic("client-multi", "multi-secret"))
 	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	at, _ := jsonBody(t, rec)["access_token"].(string)
-	if got, want := audList(t, e, at), []string{resA, resB}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("aud = %q, want %q", got, want)
-	}
+	if got, want := audList(t, e, at), []string{resA, resB}; !reflect.DeepEqual(got, want) { t.Fatalf("aud = %q, want %q", got, want) }
 }
 
 func TestDuplicateNonResourceParameterStillRejected(t *testing.T) {
@@ -285,9 +262,7 @@ func TestAuthorizationCodeMultiResourceAndRefreshNarrowing(t *testing.T) {
 	if rec.Code != http.StatusOK { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	at, _ := jsonBody(t, rec)["access_token"].(string)
 	rt, _ := jsonBody(t, rec)["refresh_token"].(string)
-	if got := audList(t, e, at); !reflect.DeepEqual(got, []string{resA, resB}) {
-		t.Fatalf("aud = %q", got)
-	}
+	if got := audList(t, e, at); !reflect.DeepEqual(got, []string{resA, resB}) { t.Fatalf("aud = %q", got) }
 	for _, bad := range []string{"https://c.example/api", resA + "&resource=" + url.QueryEscape("https://c.example/api"), resB + "&resource=" + url.QueryEscape(resA) + "&resource=" + url.QueryEscape("https://c.example/api")} {
 		wide := e.postForm("/oauth/token", "grant_type=refresh_token&refresh_token="+rt+"&resource="+url.QueryEscape(bad), basic("client-multi", "multi-secret"))
 		if wide.Code != http.StatusBadRequest || jsonBody(t, wide)["error"] != "invalid_target" { t.Fatalf("widening %q: %d %s", bad, wide.Code, wide.Body.String()) }
@@ -296,15 +271,41 @@ func TestAuthorizationCodeMultiResourceAndRefreshNarrowing(t *testing.T) {
 	if narrow.Code != http.StatusOK { t.Fatalf("narrow: %d %s", narrow.Code, narrow.Body.String()) }
 }
 
+
+func TestPARRepeatedResourcesSurviveLoginAndConsent(t *testing.T) {
+	e := newTokenEnv(t)
+	addMultiResourceClient(t, e)
+	body := "client_id=client-multi&response_type=code&redirect_uri=" + url.QueryEscape(callback) +
+		"&state=s-par&code_challenge=" + challenge + "&code_challenge_method=S256&" + twoResources()
+	push := e.postForm("/oauth/par", body, basic("client-multi", "multi-secret"))
+	if push.Code != 201 { t.Fatalf("par = %d %s", push.Code, push.Body.String()) }
+	ru, _ := jsonBody(t, push)["request_uri"].(string)
+	q := url.Values{"client_id": {"client-multi"}, "request_uri": {ru}}.Encode()
+	anon := e.get("/oauth/authorize?" + q)
+	if anon.Code != http.StatusFound { t.Fatalf("anon = %d %s", anon.Code, anon.Body.String()) }
+	login := e.postForm("/auth/login", url.Values{"username": {"alice"}, "password": {"test-only-password"}, "return_query": {location(t, anon).Query().Get("return_query")}}.Encode())
+	final := e.get(login.Header().Get("Location"), cookieFromLogin(t, login))
+	if final.Code != http.StatusFound || location(t, final).Query().Get("code") == "" { t.Fatalf("final = %d %s", final.Code, final.Body.String()) }
+	code := location(t, final).Query().Get("code")
+	tok := e.postForm("/oauth/token", codeForm(code), basic("client-multi", "multi-secret"))
+	if tok.Code != http.StatusOK { t.Fatalf("token = %d %s", tok.Code, tok.Body.String()) }
+	at, _ := jsonBody(t, tok)["access_token"].(string)
+	if got := audList(t, e, at); !reflect.DeepEqual(got, []string{resA, resB}) { t.Fatalf("aud = %q", got) }
+}
+
+func cookieFromLogin(t *testing.T, rec *httptest.ResponseRecorder) reqOpt {
+	t.Helper()
+	cs := rec.Result().Cookies()
+	if len(cs) == 0 { t.Fatal("no session cookie after login") }
+	return cookie(cs[0].Name + "=" + cs[0].Value)
+}
 func TestMultiResourceRoundTripAndMalformedValues(t *testing.T) {
 	e := newTokenEnv(t)
 	addMultiResourceClient(t, e)
 	rec := e.get("/oauth/authorize?" + authQuery("client-multi", callback, nil) + "&" + twoResources())
 	if rec.Code != http.StatusFound { t.Fatalf("%d %s", rec.Code, rec.Body.String()) }
 	rq := location(t, rec).Query().Get("return_query")
-	if strings.Count(rq, "resource="+url.QueryEscape(resA)) != 1 || strings.Count(rq, "resource="+url.QueryEscape(resB)) != 1 {
-		t.Fatalf("return_query lost a resource: %q", rq)
-	}
+	if strings.Count(rq, "resource="+url.QueryEscape(resA)) != 1 || strings.Count(rq, "resource="+url.QueryEscape(resB)) != 1 { t.Fatalf("return_query lost a resource: %q", rq) }
 	for _, bad := range []string{"/relative", resA + "#fragment"} {
 		rec := e.postForm("/oauth/token", "grant_type=client_credentials&resource="+url.QueryEscape(bad), basic("client-multi", "multi-secret"))
 		if rec.Code != http.StatusBadRequest || jsonBody(t, rec)["error"] != "invalid_target" { t.Fatalf("%q: %d %s", bad, rec.Code, rec.Body.String()) }
