@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
@@ -154,7 +155,39 @@ func (h *oauthHandlers) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, err := h.sessions.Issue(r.Context(), w, user.Username, user.PasswordHash)
+	// Conformance-only ACR selection (RFC 9470 §2): the login form may name an
+	// acr. It is honored only in conformance mode (loginEnabled), and only
+	// against the seeded user's persisted acr_levels — NEVER silently falling
+	// back to a default, and never honored in a production deployment where
+	// the form is untrusted. An invalid or unlisted acr refuses the login with
+	// a 302 back to the login page, preserving a valid return_query.
+	acr := p.Get("acr")
+	if !h.loginEnabled {
+		// Outside conformance mode the login form is untrusted: an acr is
+		// never honored, so the session records none.
+		acr = ""
+	}
+	if h.loginEnabled && acr != "" {
+		listed := false
+		for _, lvl := range user.ACRLevels {
+			if lvl == acr {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			q := url.Values{}
+			if rq != "" {
+				q.Set("return_query", rq)
+			}
+			q.Set("error", "the requested acr is not available for this user")
+			w.Header().Set("Location", "/auth/login?"+q.Encode())
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+	}
+
+	info, err := h.sessions.IssueWithACR(r.Context(), w, user.Username, user.PasswordHash, acr)
 	if err != nil {
 		h.fail(w, r, oauth.ServerError(err))
 		return

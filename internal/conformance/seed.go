@@ -548,6 +548,7 @@ func Apply(ctx context.Context, st oauth.Store, rnd oauth.Random, seed *Seed) er
 				Username:     u.Username,
 				PasswordHash: h,
 				Scopes:       u.Scopes,
+				ACRLevels:    []string(u.ACRLevels),
 			}
 			if u.Email != nil {
 				rec.Email = *u.Email

@@ -14,14 +14,12 @@ import (
 
 // ---- POST /oauth/introspect ----
 
-// introspect implements the token introspection endpoint (RFC 7662 §2). The
-// caller authenticates as a client exactly as at the token endpoint; a token
-// is reported active only when it belongs to that client, so one client
-// cannot gain information about another's tokens.
-//
-// When the caller negotiates application/token-introspection+jwt (RFC 9701)
-// with q > 0 and it is not outranked by application/json, the response is the
-// signed introspection JWS instead of the plain RFC 7662 JSON body.
+// introspect implements the token introspection endpoint (RFC 7662 §2): the
+// caller authenticates as a client exactly as at the token endpoint, and a
+// token is active only when it belongs to that client. When the caller
+// negotiates application/token-introspection+jwt (RFC 9701) with q > 0 and it
+// is not outranked by application/json, the response is the signed
+// introspection JWS instead of the plain RFC 7662 JSON body.
 func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
@@ -89,8 +87,8 @@ func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 }
 
 // introspectNegotiatesJWT reports whether Accept explicitly selects
-// application/token-introspection+jwt (RFC 9701): q > 0 and not outranked by
-// application/json. Bare */* or application/* never match.
+// application/token-introspection+jwt (RFC 9701): q > 0, not outranked by
+// application/json; */* and application/* never match.
 func introspectNegotiatesJWT(accept string) bool {
 	const jwtMT = "application/token-introspection+jwt"
 	jwtQ, jwtSeen := -1.0, false
@@ -136,8 +134,7 @@ func introspectInvalidClient(jwtNegotiated bool) error {
 	return oauth.InvalidClient("introspection requires client authentication", !jwtNegotiated)
 }
 
-// introspectBody renders the RFC 7662 §2.2 response. An inactive token yields
-// only "active":false; an active one carries the full token metadata.
+// introspectBody renders the RFC 7662 §2.2 response body.
 func introspectBody(info token.TokenInfo) map[string]any {
 	if !info.Active {
 		return map[string]any{"active": false}
@@ -174,6 +171,12 @@ func introspectBody(info token.TokenInfo) map[string]any {
 	}
 	if info.X5tS256 != "" {
 		body["cnf"] = map[string]any{"x5t#S256": info.X5tS256} // RFC 8705 §3.2
+	}
+	if info.ACR != "" {
+		body["acr"] = info.ACR // RFC 9470 §2
+	}
+	if !info.AuthTime.IsZero() {
+		body["auth_time"] = info.AuthTime.Unix() // RFC 9470 §2 / OIDC Core §2
 	}
 	return body
 }

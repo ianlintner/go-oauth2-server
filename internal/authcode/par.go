@@ -61,6 +61,9 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 	if err != nil {
 		return PushedResponse{}, err
 	}
+	// acr_values was validated (and parsed) by ValidateAuthRequest; persist the
+	// raw value so it is re-checked against the login session at presentation.
+	acrValuesRaw := p.Get("acr_values")
 
 	raw, err := s.rnd.Bytes(codeBytes)
 	if err != nil {
@@ -81,6 +84,7 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 		MaxAge:               req.MaxAge,
 		HasMaxAge:            req.HasMaxAge,
 		ResponseMode:         req.ResponseMode,
+		ACRValues:            acrValuesRaw,
 		ExpiresAt:            s.clock.Now().Add(DefaultPushedRequestTTL),
 	}
 	if err := s.store.PushedRequests().Create(ctx, rec); err != nil {
@@ -121,11 +125,15 @@ func (s *Service) PreviewPushed(ctx context.Context, clientID, requestURI string
 	if !oauth.MatchRedirectURI(client.RedirectURIs, rec.RedirectURI, s.insecure) {
 		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
 	}
+	acrValues, err := ParseACRValues(rec.ACRValues)
+	if err != nil {
+		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
+	}
 	return AuthRequest{
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
 		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
-		ResponseMode: rec.ResponseMode,
+		ResponseMode: rec.ResponseMode, ACRValues: acrValues,
 	}, nil
 }
 
@@ -181,10 +189,14 @@ func (s *Service) RedeemPushed(ctx context.Context, clientID, requestURI string)
 	if !oauth.MatchRedirectURI(client.RedirectURIs, rec.RedirectURI, s.insecure) {
 		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
 	}
+	acrValues, err := ParseACRValues(rec.ACRValues)
+	if err != nil {
+		return AuthRequest{}, oauth.InvalidRequestURI("request_uri is invalid, expired or already used")
+	}
 	return AuthRequest{
 		Client: client, RedirectURI: rec.RedirectURI, State: rec.State,
 		Scope: rec.Scope, CodeChallenge: rec.CodeChallenge, Nonce: rec.Nonce, Audience: rec.Audience,
 		AuthorizationDetails: rec.AuthorizationDetails, Prompt: rec.Prompt, MaxAge: rec.MaxAge, HasMaxAge: rec.HasMaxAge,
-		ResponseMode: rec.ResponseMode,
+		ResponseMode: rec.ResponseMode, ACRValues: acrValues,
 	}, nil
 }

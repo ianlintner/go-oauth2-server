@@ -116,6 +116,11 @@ type User struct {
 	PasswordHash string
 	Email        string
 	Scopes       []string
+	// ACRLevels lists the authentication context class references this
+	// resource owner may authenticate at (RFC 9470 §2). Empty (or nil) means
+	// no ACR selection is allowed at login; the value is seeded and never
+	// client-controlled.
+	ACRLevels []string
 }
 
 // AuthorizationCode is a one-time code. Only the SHA-256 hash of the code
@@ -146,7 +151,12 @@ type AuthorizationCode struct {
 	// login session the code was issued under. The zero value marks a
 	// non-browser grant (or a session that predates auth-time tracking) and
 	// means no auth_time claim. It is never invented at redemption.
-	AuthTime  time.Time
+	AuthTime time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), copied from the login session the code
+	// was issued under. Empty means no ACR was selected (or a session that
+	// predates ACR tracking); it is emitted as the acr claim when non-empty.
+	ACR       string
 	ExpiresAt time.Time
 }
 
@@ -176,6 +186,15 @@ type RefreshToken struct {
 	// is copied to every member on rotation so the family's age cannot be
 	// reset. Zero for a record written before it was tracked.
 	FamilyCreatedAt time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), carried unchanged along a rotation
+	// family so a refreshed access token keeps its acr claim. "" means none
+	// (or a record written before ACR tracking).
+	ACR string
+	// AuthTime is when the resource owner authenticated, carried unchanged
+	// along a rotation family so a refreshed access token keeps its auth_time
+	// claim. Zero means none (or a record written before auth-time tracking).
+	AuthTime time.Time
 }
 
 // AccessToken records an issued access token so it can be revoked and
@@ -253,7 +272,11 @@ type PushedRequest struct {
 	// ResponseMode is the validated RFC 9207 response_mode carried by the
 	// pushed request ("query", "fragment" or "form_post").
 	ResponseMode string
-	ExpiresAt    time.Time
+	// ACRValues is the raw, validated RFC 9470 acr_values parameter carried by
+	// the pushed request, "" when none. It is re-checked against the login
+	// session when the request_uri is presented at /oauth/authorize.
+	ACRValues string
+	ExpiresAt time.Time
 }
 
 // Approval records that a resource owner approved a client for a set of
@@ -382,6 +405,10 @@ type Session struct {
 	// id_token as the auth_time claim (OIDC Core 1.0 §2, §3.1.2.1). The zero
 	// value marks a session that predates auth-time tracking, i.e. unknown.
 	AuthTime time.Time
+	// ACR is the authentication context class reference the resource owner
+	// authenticated at (RFC 9470 §2), empty when none was selected. It is
+	// carried into access and id tokens as the acr claim when non-empty.
+	ACR string
 }
 
 // SessionRepository stores resource-owner login sessions so the server, not
@@ -403,6 +430,12 @@ type SessionRepository interface {
 	Revoke(ctx context.Context, id string, now time.Time) error
 	// RevokeAllForUser ends every live session of username.
 	RevokeAllForUser(ctx context.Context, username string, now time.Time) error
+	// LatestStepUpForUser returns the acr/auth_time of username's highest-
+	// assurance live session, where assurance ranks by position in acrLevels
+	// (the resource owner's own ordered list), ok=false when no live session
+	// records a listed acr. A refresh rotation uses it to re-derive the owner's
+	// current step-up context without ever downgrading it.
+	LatestStepUpForUser(ctx context.Context, username string, acrLevels []string, now time.Time) (acr string, authTime time.Time, ok bool, err error)
 }
 
 // AuthCodeRepository stores one-time authorization codes.

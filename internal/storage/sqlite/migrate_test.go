@@ -36,8 +36,8 @@ func TestMigrateAppliesEmbeddedSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 24 {
-		t.Fatalf("schema_migrations rows = %d, want 24 (re-open must not re-apply)", n)
+	if n != 25 {
+		t.Fatalf("schema_migrations rows = %d, want 25 (re-open must not re-apply)", n)
 	}
 	for _, table := range []string{"clients", "users", "auth_codes", "refresh_tokens", "refresh_families", "access_tokens", "device_codes", "pushed_requests", "dpop_replay", "approvals", "sessions", "session_clients", "revoked_grants", "trusted_issuers", "jwt_replays", "reauth_bindings"} {
 		var name string
@@ -197,4 +197,61 @@ func TestAuthTimeMigrationKeepsPreExistingSessionsReadable(t *testing.T) {
 	if authTime != 0 {
 		t.Fatalf("pre-existing session auth_time = %d, want 0 (unknown)", authTime)
 	}
+}
+
+// TestStepUpACRMigrationKeepsPreExistingRowsReadable asserts rows written before
+// the RFC 9470 step-up columns existed still load after migration 0025 with the
+// backward-compatible defaults (no ACR / empty acr_values), rather than failing.
+func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
+	ctx := context.Background()
+	sub, err := fs.Sub(embeddedMigrations, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeStepUp := fstest.MapFS{}
+	entries, _ := fs.ReadDir(sub, ".")
+	for _, ent := range entries {
+		if ent.Name() < "0025" {
+			b, _ := fs.ReadFile(sub, ent.Name())
+			beforeStepUp["migrations/"+ent.Name()] = &fstest.MapFile{Data: b}
+		}
+	}
+	if err := migrate(ctx, db, beforeStepUp, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	// Rows written with only the columns that existed before 0025.
+	if _, err := db.Exec(`INSERT INTO users (id, username, password_hash, email, scopes) VALUES ('u1', 'alice', 'h', 'a@x', '[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sessions (id, username, expires_at) VALUES ('s1', 'alice', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO auth_codes (code_hash, client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at) VALUES ('c1', 'cl', 'u1', 'https://cb', 'read', 'ch', 'S256', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO pushed_requests (uri_hash, client_id, redirect_uri, scope, state, code_challenge, nonce, expires_at) VALUES ('p1', 'cl', 'https://cb', 'read', '', 'ch', '', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO refresh_tokens (token_hash, family_id, client_id, user_id, scope, expires_at) VALUES ('r1', 'f1', 'cl', 'u1', 'read', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db, embeddedMigrations, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+	assertDefault := func(query string, want string) {
+		var got string
+		if err := db.QueryRow(query).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		if got != want {
+			t.Fatalf("%s = %q, want %q", query, got, want)
+		}
+	}
+	assertDefault(`SELECT acr_levels FROM users WHERE id = 'u1'`, "[]")
+	assertDefault(`SELECT acr FROM sessions WHERE id = 's1'`, "")
+	assertDefault(`SELECT acr FROM auth_codes WHERE code_hash = 'c1'`, "")
+	assertDefault(`SELECT acr_values FROM pushed_requests WHERE uri_hash = 'p1'`, "")
+	assertDefault(`SELECT acr FROM refresh_tokens WHERE token_hash = 'r1'`, "")
+	assertDefault(`SELECT auth_time FROM refresh_tokens WHERE token_hash = 'r1'`, "0")
 }
