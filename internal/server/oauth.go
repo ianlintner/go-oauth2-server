@@ -80,7 +80,11 @@ func newOAuthHandlers(d Deps) *oauthHandlers {
 func (h *oauthHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	e := oauth.AsError(err)
 	if e != nil && e.Code == oauth.CodeServerError {
-		h.log.ErrorContext(r.Context(), "oauth request failed", "path", r.URL.Path, "error", e.Cause)
+		route := r.Pattern
+		if route == "" {
+			route = "unmatched"
+		}
+		h.log.ErrorContext(r.Context(), "oauth request failed", "route", route, "error", e.Cause)
 	}
 	// Every invalid_client is a rejected client authentication: token,
 	// introspection, revocation, PAR and the front channel alike. Count it

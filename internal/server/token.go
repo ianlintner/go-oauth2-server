@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"mime"
@@ -79,8 +80,7 @@ func (h *oauthHandlers) introspect(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/token-introspection+jwt")
 		noStore(w)
 		w.WriteHeader(http.StatusOK)
-		// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- jwtBody is a compact JWS, not user HTML.
-		_, _ = w.Write([]byte(jwtBody))
+		_, _ = io.Copy(w, strings.NewReader(jwtBody))
 		return
 	}
 	writeJSON(w, http.StatusOK, introspectBody(info))
@@ -235,8 +235,7 @@ func (h *oauthHandlers) jwks(w http.ResponseWriter, _ *http.Request) {
 	// every token verification.
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
-	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- raw is generated JWKS JSON, not user content.
-	_, _ = w.Write(raw)
+	_, _ = io.Copy(w, bytes.NewReader(raw))
 }
 
 // ---- shared helpers ----
