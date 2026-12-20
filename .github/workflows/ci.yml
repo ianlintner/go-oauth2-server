@@ -65,6 +65,19 @@ jobs:
       - name: SUT smoke test (startup, readiness, fail-closed config)
         run: scripts/sut-smoke.sh
 
+      - name: Build static Linux binaries (amd64 and arm64)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+        run: |
+          for arch in amd64 arm64; do
+            GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
+              -o "$RUNNER_TEMP/go-oauth2-$arch" ./cmd/oauth2-server
+          done
+
+      - name: Build and smoke-test the distroless container
+        run: bash scripts/container-smoke.sh
+
       # Consumes the shared contract instead of vendoring fixtures: the contract
       # repo is checked out at the commit pinned in conformance-contract.yaml and
       # its published runner is exercised by a deterministic, SUT-free self-test,
