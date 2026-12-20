@@ -37,7 +37,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: source
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        name: Reject external PR revisions before running repository code
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            branches=$(git for-each-ref --contains "$commit" --format='%(refname)' refs/remotes/origin/)
+            [[ -n $branches ]] || { echo 'Rehearsal requires a commit on a repository branch' >&2; exit 1; }
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - &setup-go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -69,12 +77,16 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
     steps:
-      # Resolve inputs.ref only once: never rehearse a moving branch tip after verification.
       - &checkout-candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.verify-gate.outputs.commit }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - &check-candidate
+        name: Reject any ref movement since verification
+        env:
+          VERIFIED_SHA: ${{ needs.verify-gate.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
       - *setup-go
       - &qemu
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
@@ -155,6 +167,7 @@ jobs:
       IMAGE: ghcr.io/ianlintner/go-oauth2-server
     steps:
       - *checkout-candidate
+      - *check-candidate
       - *setup-go
       - *qemu
       - *buildx
