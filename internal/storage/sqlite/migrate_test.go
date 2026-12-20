@@ -86,6 +86,7 @@ func TestMigrateDetectsEditedMigration(t *testing.T) {
 
 func TestMigrateRollsBackAFailingMigration(t *testing.T) {
 	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
+	db.SetMaxOpenConns(4) // unpinned BEGIN/COMMIT diverges across a pool this size
 	fsys := fstest.MapFS{
 		"migrations/0001_ok.sql":  {Data: []byte(`CREATE TABLE a (x TEXT) STRICT;`)},
 		"migrations/0002_bad.sql": {Data: []byte(`CREATE TABLE b (x TEXT) STRICT; THIS IS NOT SQL;`)},
@@ -255,8 +256,8 @@ func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
 	assertDefault(`SELECT auth_time FROM refresh_tokens WHERE token_hash = 'r1'`, "0")
 }
 
-// TestMigrateRejectsChecksumMismatchBeforeApplyingPending: a noncontiguous
-// history (1 and 3 applied, 3 tampered, 2 pending) rejects before applying 2.
+// TestMigrateRejectsChecksumMismatchBeforeApplyingPending: noncontiguous
+// history rejects before applying the pending migration.
 func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
 	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
 	ctx := context.Background()
@@ -390,7 +391,6 @@ func TestStatusTamperedChecksumAndFutureVersion(t *testing.T) {
 		t.Fatalf("Status(future) = %v, want newer refusal", err)
 	}
 }
-
 func TestStatusLiveWALStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.db")
 	s, err := Open(path)

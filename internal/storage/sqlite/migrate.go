@@ -40,17 +40,17 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+	// Pin one connection: the DSN's _txlock=immediate only makes BeginTx issue
+	// BEGIN IMMEDIATE when BEGIN/COMMIT stay on one connection.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("borrow connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, schemaMigrationsTable); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, schemaMigrationsTable); err != nil {
-		_, _ = db.ExecContext(ctx, `ROLLBACK`)
-		return fmt.Errorf("create schema_migrations: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, `COMMIT`); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
-	}
-	applied, err := appliedMigrations(ctx, db)
+	applied, err := appliedMigrations(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -71,14 +71,19 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) error {
 		if _, done := applied[m.version]; done {
 			continue
 		}
-		if err := applyMigration(ctx, db, m); err != nil {
+		if err := applyMigration(ctx, conn, m); err != nil {
 			return fmt.Errorf("migration %04d_%s: %w", m.version, m.name, err)
 		}
 	}
 	return nil
 }
-func appliedMigrations(ctx context.Context, db *sql.DB) (map[int]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func appliedMigrations(ctx context.Context, q querier) (map[int]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
 	if err != nil {
 		return nil, fmt.Errorf("read schema_migrations: %w", err)
 	}
@@ -95,38 +100,34 @@ func appliedMigrations(ctx context.Context, db *sql.DB) (map[int]string, error) 
 	return applied, rows.Err()
 }
 
-// applyMigration runs one migration in its own BEGIN IMMEDIATE transaction,
-// re-checking the version (differing checksum fails closed; matching skip).
-func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
-	if _, err := db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+// applyMigration runs one migration in its own BEGIN IMMEDIATE transaction
+// (via the DSN's _txlock=immediate), re-checking the version inside it.
+func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
 	var recorded string
-	err := db.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, m.version).Scan(&recorded)
-	switch {
-	case err == sql.ErrNoRows:
-		if _, err := db.ExecContext(ctx, m.sql); err != nil {
-			_, _ = db.ExecContext(ctx, `ROLLBACK`)
+	err = tx.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, m.version).Scan(&recorded)
+	if err != sql.ErrNoRows {
+		if err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx,
-			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
-			m.version, m.name, m.checksum, time.Now().UTC().UnixNano()); err != nil {
-			_, _ = db.ExecContext(ctx, `ROLLBACK`)
-			return err
-		}
-	case err != nil:
-		_, _ = db.ExecContext(ctx, `ROLLBACK`)
-		return err
-	default:
-		_, _ = db.ExecContext(ctx, `ROLLBACK`)
 		if recorded != m.checksum {
 			return errors.New(editedMigrationErr)
 		}
-		return nil
+		return nil // already applied with a matching checksum
 	}
-	_, err = db.ExecContext(ctx, `COMMIT`)
-	return err
+	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+		m.version, m.name, m.checksum, time.Now().UTC().UnixNano()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func loadMigrations(fsys fs.FS, dir string) ([]migration, error) {

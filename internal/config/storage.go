@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// StorageConfig is the storage-only subset of configuration read by the
-// operational CLI subcommands (migrate, healthcheck). It deliberately omits
-// issuer, signing-key and session-secret requirements so a migration or status
-// inspection can run without the full server configuration.
+// StorageConfig is the storage-only configuration subset read by the
+// operational CLI (migrate, healthcheck). It omits issuer, signing-key and
+// session-secret requirements so a migration or status inspection can run
+// without the full server configuration.
 type StorageConfig struct {
 	Environment     Environment
 	ConformanceMode bool
@@ -21,8 +21,8 @@ type StorageConfig struct {
 // OAUTH2_CONFORMANCE_MODE through getenv (os.Getenv when nil) and validates
 // them with the same rules as Load's storage block. There is no
 // OAUTH2_STORAGE_DRIVER variable: the driver is classified from the DSN
-// scheme, exactly as in config.go. Errors never echo the DSN, so credentials
-// stay out of logs.
+// scheme, exactly as in config.go. Its validation errors never quote the DSN,
+// so a PostgreSQL password in the DSN cannot leak through this layer.
 func LoadStorage(getenv func(string) string) (StorageConfig, error) {
 	if getenv == nil {
 		getenv = os.Getenv
