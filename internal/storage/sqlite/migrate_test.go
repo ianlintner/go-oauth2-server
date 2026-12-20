@@ -2,8 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,13 +57,11 @@ func TestMigrateRefusesDatabaseNewerThanBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.Close()
-
 	db := openRaw(t, path)
 	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'from_the_future', 'x', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()
-
 	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("Open = %v, want a newer-schema refusal", err)
 	}
@@ -73,13 +74,11 @@ func TestMigrateDetectsEditedMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.Close()
-
 	db := openRaw(t, path)
 	if _, err := db.Exec(`UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1`); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()
-
 	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("Open = %v, want a checksum refusal", err)
 	}
@@ -254,4 +253,163 @@ func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
 	assertDefault(`SELECT acr_values FROM pushed_requests WHERE uri_hash = 'p1'`, "")
 	assertDefault(`SELECT acr FROM refresh_tokens WHERE token_hash = 'r1'`, "")
 	assertDefault(`SELECT auth_time FROM refresh_tokens WHERE token_hash = 'r1'`, "0")
+}
+
+// TestMigrateRejectsChecksumMismatchBeforeApplyingPending: a noncontiguous
+// history (1 and 3 applied, 3 tampered, 2 pending) rejects before applying 2.
+func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
+	ctx := context.Background()
+	fsys := fstest.MapFS{
+		"migrations/0001_a.sql": {Data: []byte(`CREATE TABLE t1 (x TEXT) STRICT;`)},
+		"migrations/0002_b.sql": {Data: []byte(`CREATE TABLE t2 (x TEXT) STRICT;`)},
+		"migrations/0003_c.sql": {Data: []byte(`CREATE TABLE t3 (x TEXT) STRICT;`)},
+	}
+	sum := sha256.Sum256([]byte(`CREATE TABLE t1 (x TEXT) STRICT;`))
+	cs := hex.EncodeToString(sum[:])
+	if _, err := db.Exec(schemaMigrationsTable); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (1, 'a', '` + cs + `', 0)`,
+		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (3, 'c', 'tampered', 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrate(ctx, db, fsys, "migrations"); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("migrate = %v, want a checksum refusal", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 2`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("version 2 was applied before the mismatch was detected (rows=%d, err=%v)", n, err)
+	}
+}
+
+func TestOpenConcurrentSameFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	const n = 8
+	done := make(chan error, n)
+	for range n {
+		go func() {
+			s, err := Open(path)
+			if err == nil {
+				err = s.Close()
+			}
+			done <- err
+		}()
+	}
+	for range n {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent Open: %v", err)
+		}
+	}
+	db := openRaw(t, path)
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil || count != 25 {
+		t.Fatalf("schema_migrations rows = %d (err=%v), want 25", count, err)
+	}
+}
+
+func TestStatusMemoryDSN(t *testing.T) {
+	st, err := Status(context.Background(), MemoryDSN)
+	if err != nil || st.Driver != "sqlite" || st.DatabaseExists || len(st.Applied) != 0 || len(st.Pending) != 25 || st.Pending == nil || st.Applied == nil {
+		t.Fatalf("Status(:memory:) = %+v, err=%v", st, err)
+	}
+}
+
+func TestStatusMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "db.sqlite")
+	st, err := Status(context.Background(), path)
+	if err != nil || st.DatabaseExists {
+		t.Fatalf("Status(missing) = %+v, err=%v", st, err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); !os.IsNotExist(err) {
+			t.Fatalf("Status created %s", path+suffix)
+		}
+	}
+	if _, err := Status(context.Background(), t.TempDir()); err == nil {
+		t.Fatal("Status(directory) succeeded, want error")
+	}
+	if _, err := Status(context.Background(), ""); err == nil {
+		t.Fatal("Status(\"\") succeeded, want error")
+	}
+}
+
+func TestStatusPendingToUpToDate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	db := openRaw(t, path)
+	if _, err := db.Exec(`CREATE TABLE foo (x TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	st, err := Status(context.Background(), path)
+	if err != nil || !st.DatabaseExists || st.CurrentVersion != 0 || len(st.Applied) != 0 || len(st.Pending) != 25 {
+		t.Fatalf("Status(empty) = %+v, err=%v", st, err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	st, err = Status(context.Background(), path)
+	if err != nil || !st.UpToDate || len(st.Pending) != 0 || st.CurrentVersion != 25 || st.LatestVersion != 25 {
+		t.Fatalf("Status(current) = %+v, err=%v", st, err)
+	}
+}
+
+func TestStatusTamperedChecksumAndFutureVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	db := openRaw(t, path)
+	if _, err := db.Exec(`UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := Status(context.Background(), path); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("Status(tampered) = %v, want checksum refusal", err)
+	}
+	db = openRaw(t, path)
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'future', 'x', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := Status(context.Background(), path); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("Status(future) = %v, want newer refusal", err)
+	}
+}
+
+func TestStatusLiveWALStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := os.Stat(path + "-wal"); err != nil {
+		t.Fatalf("expected a live -wal sidecar: %v", err)
+	}
+	st, err := Status(context.Background(), path)
+	if err != nil || !st.UpToDate || st.CurrentVersion != 25 {
+		t.Fatalf("Status(live WAL) = %+v, err=%v", st, err)
+	}
+}
+
+func TestStatusPathWithQuestionAndPercent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "we?ird%name.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	st, err := Status(context.Background(), path)
+	if err != nil || !st.UpToDate {
+		t.Fatalf("Status(path with ? and percent) = %+v, err=%v", st, err)
+	}
 }

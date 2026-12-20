@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	mig "github.com/ianlintner/go-oauth2-server/internal/storage/migration"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -27,6 +29,8 @@ type migration struct {
 	sql      string
 	checksum string
 }
+
+const editedMigrationErr = "checksum differs from the applied one; applied migrations must not be edited"
 
 // migrate applies the numbered migrations in fsys/dir that the database has not
 // yet recorded, each in its own transaction. It refuses a database that holds a
@@ -120,6 +124,86 @@ func migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) (err error
 		}
 	}
 	return nil
+}
+
+// Status inspects the PostgreSQL database at dsn read-only, taking no advisory
+// lock so it never blocks behind an active writer.
+func Status(ctx context.Context, dsn string) (mig.Status, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return mig.Status{}, errors.New("postgres: empty DSN")
+	}
+	all, err := loadMigrations(migrations, "migrations")
+	if err != nil {
+		return mig.Status{}, err
+	}
+	allVersions := make([]int, 0, len(all))
+	for _, m := range all {
+		allVersions = append(allVersions, m.version)
+	}
+	latest := all[len(all)-1].version // loadMigrations sorts ascending
+	pendingAll := func() mig.Status {
+		return mig.Status{Driver: "postgres", DatabaseExists: true, CurrentVersion: 0, LatestVersion: latest, Applied: []int{}, Pending: allVersions, UpToDate: false}
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return mig.Status{}, fmt.Errorf("postgres: open: %w", err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists); err != nil {
+		return mig.Status{}, fmt.Errorf("postgres: probe schema_migrations: %w", err)
+	}
+	if !exists {
+		return pendingAll(), nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
+	if err != nil {
+		return mig.Status{}, fmt.Errorf("read schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	applied := map[int]string{}
+	for rows.Next() {
+		var v int
+		var sum string
+		if err := rows.Scan(&v, &sum); err != nil {
+			return mig.Status{}, err
+		}
+		applied[v] = sum
+	}
+	if err := rows.Err(); err != nil {
+		return mig.Status{}, err
+	}
+	known := make(map[int]migration, len(all))
+	for _, m := range all {
+		known[m.version] = m
+	}
+	for version, sum := range applied {
+		m, ok := known[version]
+		if !ok {
+			return mig.Status{}, fmt.Errorf("database schema version %d is newer than this binary supports; refusing to start", version)
+		}
+		if sum != m.checksum {
+			return mig.Status{}, fmt.Errorf("migration %04d_%s: %s", m.version, m.name, editedMigrationErr)
+		}
+	}
+	appliedIDs := make([]int, 0, len(applied))
+	for v := range applied {
+		appliedIDs = append(appliedIDs, v)
+	}
+	sort.Ints(appliedIDs)
+	pending := make([]int, 0, len(allVersions))
+	for _, v := range allVersions {
+		if _, done := applied[v]; !done {
+			pending = append(pending, v)
+		}
+	}
+	current := 0
+	if n := len(appliedIDs); n > 0 {
+		current = appliedIDs[n-1]
+	}
+	return mig.Status{Driver: "postgres", DatabaseExists: true, CurrentVersion: current, LatestVersion: latest, Applied: appliedIDs, Pending: pending, UpToDate: len(pending) == 0}, nil
 }
 
 func appliedMigrations(ctx context.Context, conn *sql.Conn) (map[int]string, error) {
