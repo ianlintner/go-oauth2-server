@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -21,12 +22,14 @@ func testDSN(t *testing.T) string {
 	return dsn
 }
 
-// isolatedDSN creates a fresh, uniquely named schema for a test and returns a
-// DSN whose search_path points at it, so unrelated tests never share tables or
-// migration state. The schema is dropped on test cleanup.
+var schemaSeq int
+
+// isolatedDSN returns a fresh, uniquely named per-test schema and its DSN,
+// using schemaSeq so repeated calls within one test get distinct schemas.
 func isolatedDSN(t *testing.T, base string) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(t.Name()))
+	schemaSeq++
+	sum := sha256.Sum256([]byte(t.Name() + strconv.Itoa(schemaSeq)))
 	schema := "oauth2_mig_" + hex.EncodeToString(sum[:8])
 	db, err := sql.Open("pgx", base)
 	if err != nil {
@@ -334,12 +337,9 @@ func embeddedMigrationCount(t *testing.T) int {
 }
 
 // TestMigrateRejectsChecksumMismatchBeforeApplyingPending asserts that when a
-// database records noncontiguous versions (say 1 and 3) and the binary also
-// introduces version 2 but carries a mismatched checksum for version 3, the
-// runner rejects the applied history *before* committing the pending migration
-// 2. The alternative order (apply 2 first, then discover the 3 mismatch) would
-// let Open modify the schema and then fail, leaving the database ahead of a
-// refused start.
+// DB records noncontiguous versions (say 1 and 3, with 3 mismatched) while 2 is
+// pending, the runner rejects the edited history *before* committing 2, so Open
+// never modifies the schema and then fails ahead of a refused start.
 func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
 	dsn := isolatedDSN(t, testDSN(t))
 	ctx := context.Background()
