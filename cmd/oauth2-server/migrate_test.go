@@ -42,11 +42,36 @@ func TestMigrateCLIStatusNoApply(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "m.db")
 	t.Setenv("OAUTH2_STORAGE_DSN", dsn)
 	t.Setenv("OAUTH2_ENVIRONMENT", "development")
-	code, stdout, stderr := runMigrateCLI(t, "--status")
+	// A typo'd/missing path must not masquerade as a healthy pending state:
+	// --status on a missing file is an operator error (exit 1).
+	code, _, stderr := runMigrateCLI(t, "--status")
+	if code != 1 || !strings.Contains(stderr, "does not exist") {
+		t.Fatalf("--status on missing file: exit %d, stderr %q, want exit 1", code, stderr)
+	}
+	// --allow-missing explicitly permits inspecting an absent database.
+	code, stdout, stderr := runMigrateCLI(t, "--status", "--allow-missing")
 	if code != 0 {
-		t.Fatalf("exit %d, stderr %s", code, stderr)
+		t.Fatalf("--status --allow-missing: exit %d, stderr %s", code, stderr)
 	}
 	if !strings.Contains(stdout, "current_version=0") || !strings.Contains(stdout, "pending=25") || !strings.Contains(stdout, "database_exists=false") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestMigrateCLIStatusExistingFile(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("OAUTH2_STORAGE_DSN", dsn)
+	t.Setenv("OAUTH2_ENVIRONMENT", "development")
+	// Seed the database so --status finds an existing file.
+	code, _, stderr := runMigrateCLI(t)
+	if code != 0 {
+		t.Fatalf("seed migrate: exit %d, stderr %s", code, stderr)
+	}
+	code, stdout, stderr := runMigrateCLI(t, "--status")
+	if code != 0 {
+		t.Fatalf("--status on existing file: exit %d, stderr %s", code, stderr)
+	}
+	if !strings.Contains(stdout, "up_to_date=true") {
 		t.Fatalf("stdout = %q", stdout)
 	}
 }
@@ -93,7 +118,9 @@ func TestMigrateCLIUsageAndConfigErrors(t *testing.T) {
 	cases := [][]string{
 		{"extra"},
 		{"--bogus"},
-		{"--dsn", "mysql://u:p@h/db"},
+		{"--dsn", "mysql://u:***@h/db"},
+		{"--timeout", "0s"},
+		{"--timeout", "-1s"},
 	}
 	for _, args := range cases {
 		code, out, _ := runMigrateCLI(t, args...)

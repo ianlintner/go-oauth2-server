@@ -149,8 +149,9 @@ func Status(ctx context.Context, dsn string) (mig.Status, error) {
 		return mig.Status{}, fmt.Errorf("postgres: open: %w", err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		return mig.Status{}, fmt.Errorf("postgres: ping: %w", err)
+	}
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists); err != nil {
 		return mig.Status{}, fmt.Errorf("postgres: probe schema_migrations: %w", err)

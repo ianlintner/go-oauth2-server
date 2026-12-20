@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/ianlintner/go-oauth2-server/internal/config"
 	"github.com/ianlintner/go-oauth2-server/internal/storage/migration"
@@ -14,7 +16,8 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/storage/sqlite"
 )
 
-// runMigrate implements `oauth2-server migrate [--status] [--json] [--dsn DSN]`.
+// runMigrate implements `oauth2-server migrate [--status] [--json] [--dsn DSN]
+// [--allow-missing] [--timeout DUR]`.
 // Exit codes: 0 success (including --status with pending migrations), 2
 // usage/flag/positional/config errors, 1 runtime/DB/migration/checksum errors.
 func runMigrate(args []string, stdout, stderr io.Writer) int {
@@ -23,11 +26,17 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 	statusFlag := fs.Bool("status", false, "read-only status; do not apply pending migrations")
 	jsonFlag := fs.Bool("json", false, "emit a single-line JSON status object")
 	dsnFlag := fs.String("dsn", "", "storage DSN (overrides OAUTH2_STORAGE_DSN)")
+	allowMissingFlag := fs.Bool("allow-missing", false, "with --status, report a missing SQLite database instead of failing")
+	timeoutFlag := fs.Duration("timeout", 10*time.Second, "bound on connecting to the database (status and migrate)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintf(stderr, "migrate: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	if *timeoutFlag <= 0 {
+		fmt.Fprintln(stderr, "migrate: --timeout must be greater than zero")
 		return 2
 	}
 
@@ -48,7 +57,18 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag)
+	defer cancel()
+	// With --status on a SQLite file DSN, a missing database file is an
+	// operator error (a typo'd path must not masquerade as a healthy pending
+	// state) unless --allow-missing explicitly permits inspecting an absent
+	// database.
+	if *statusFlag && cfg.StorageDriver == "sqlite" && cfg.StorageDSN != sqlite.MemoryDSN && !*allowMissingFlag {
+		if _, err := os.Stat(cfg.StorageDSN); errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "migrate: database file %q does not exist (use --allow-missing to inspect an absent database)\n", cfg.StorageDSN)
+			return 1
+		}
+	}
 	var st migration.Status
 	if *statusFlag {
 		st, err = readStatus(ctx, cfg.StorageDriver, cfg.StorageDSN)

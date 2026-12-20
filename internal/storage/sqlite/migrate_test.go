@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,8 +164,7 @@ func TestFamilyAgeMigrationBackfillsExistingFamilies(t *testing.T) {
 }
 
 // TestAuthTimeMigrationKeepsPreExistingSessionsReadable asserts a session row
-// written before auth_time existed still loads after the migration with a zero
-// auth time (unknown), rather than failing or inventing one.
+// written before auth_time existed still loads with a zero auth time (unknown).
 func TestAuthTimeMigrationKeepsPreExistingSessionsReadable(t *testing.T) {
 	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
 	ctx := context.Background()
@@ -200,8 +200,7 @@ func TestAuthTimeMigrationKeepsPreExistingSessionsReadable(t *testing.T) {
 }
 
 // TestStepUpACRMigrationKeepsPreExistingRowsReadable asserts rows written before
-// the RFC 9470 step-up columns existed still load after migration 0025 with the
-// backward-compatible defaults (no ACR / empty acr_values), rather than failing.
+// the RFC 9470 step-up columns still load with the backward-compatible defaults.
 func TestStepUpACRMigrationKeepsPreExistingRowsReadable(t *testing.T) {
 	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
 	ctx := context.Background()
@@ -289,7 +288,25 @@ func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
 }
 
 func TestOpenConcurrentSameFile(t *testing.T) {
+	if os.Getenv("OAUTH2_XPROC_HELPER") == "1" {
+		s, err := Open(os.Getenv("OAUTH2_XPROC_DSN"))
+		if err != nil {
+			t.Fatalf("child Open: %v", err)
+		}
+		_ = s.Close()
+		return
+	}
 	path := filepath.Join(t.TempDir(), "m.db")
+	// A concurrent subprocess proves cross-process busy_timeout serialization.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run", "^TestOpenConcurrentSameFile$")
+	cmd.Env = append(os.Environ(), "OAUTH2_XPROC_HELPER=1", "OAUTH2_XPROC_DSN="+path)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
 	const n = 8
 	done := make(chan error, n)
 	for range n {
@@ -305,6 +322,9 @@ func TestOpenConcurrentSameFile(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("concurrent Open: %v", err)
 		}
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("subprocess: %v", err)
 	}
 	db := openRaw(t, path)
 	var count int
