@@ -11,12 +11,21 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"sync"
 
 	"github.com/ianlintner/go-oauth2-server/internal/dpop"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/storage/jwtstate"
 	sqlitedrv "modernc.org/sqlite"
 )
+
+// migrateLocks serializes Open for the same file path within this process, so
+// concurrent opens of one DB line up behind a single migration run instead of
+// racing the schema_migrations CREATE and apply loop. The mutexes are retained
+// for the process lifetime and bounded by the number of distinct DB paths. The
+// in-memory DSN never takes a lock: it is per-process and not shared.
+var migrateLocks sync.Map
 
 // MemoryDSN is the process-local in-memory database. State is lost on Close,
 // so it suits tests and the single-process conformance run, not production.
@@ -37,8 +46,23 @@ var _ oauth.Store = (*Store)(nil)
 // absent) and applies the embedded migrations. It refuses a database written
 // by a newer binary. The caller must Close the Store.
 func Open(dsn string) (*Store, error) {
+	return OpenContext(context.Background(), dsn)
+}
+
+// OpenContext is Open with a caller-supplied context bounding the connection
+// and migration work, so an operator CLI can cap it (migrate --timeout).
+func OpenContext(ctx context.Context, dsn string) (*Store, error) {
 	if dsn == "" {
 		return nil, errors.New("sqlite: empty DSN")
+	}
+
+	// Serialize concurrent opens of the same file within this process, keyed
+	// by the canonicalized DSN computed before file: URI construction. The
+	// memory DSN is per-process and never contended, so it skips the lock.
+	if dsn != MemoryDSN {
+		mu := migrateLock(dsn)
+		mu.Lock()
+		defer mu.Unlock()
 	}
 
 	// Every connection gets the same pragmas through the DSN. Transactions
@@ -60,7 +84,7 @@ func Open(dsn string) (*Store, error) {
 		conn = ":memory:?" + q.Encode()
 	} else {
 		q.Add("_pragma", "journal_mode(WAL)")
-		conn = (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: dsn}).EscapedPath(), RawQuery: q.Encode()}).String()
+		conn = fileURI(dsn, q)
 		maxConns = 4
 	}
 
@@ -72,7 +96,6 @@ func Open(dsn string) (*Store, error) {
 	db.SetMaxIdleConns(maxConns)
 	db.SetConnMaxLifetime(0) // never recycle: the memory DB lives on its connection
 
-	ctx := context.Background()
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: open %q: %w", dsn, err)
@@ -208,3 +231,20 @@ func createErr(err error) error {
 
 // Approvals returns the resource-owner approval repository.
 func (r repos) Approvals() oauth.ApprovalRepository { return r.approve }
+
+// migrateLock returns the per-DSN mutex keyed by the canonicalized (absolute,
+// cleaned) path, falling back to the raw DSN when abs/clean fails.
+func migrateLock(dsn string) *sync.Mutex {
+	key := dsn
+	if abs, err := filepath.Abs(dsn); err == nil {
+		key = filepath.Clean(abs)
+	}
+	v, _ := migrateLocks.LoadOrStore(key, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
+// fileURI renders dsn as a file: URI with the given query string, escaping the
+// path the same way Open always has.
+func fileURI(dsn string, q url.Values) string {
+	return (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: dsn}).EscapedPath(), RawQuery: q.Encode()}).String()
+}

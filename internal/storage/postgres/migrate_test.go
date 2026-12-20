@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -21,12 +22,14 @@ func testDSN(t *testing.T) string {
 	return dsn
 }
 
-// isolatedDSN creates a fresh, uniquely named schema for a test and returns a
-// DSN whose search_path points at it, so unrelated tests never share tables or
-// migration state. The schema is dropped on test cleanup.
+var schemaSeq int
+
+// isolatedDSN returns a fresh, uniquely named per-test schema and its DSN,
+// using schemaSeq so repeated calls within one test get distinct schemas.
 func isolatedDSN(t *testing.T, base string) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(t.Name()))
+	schemaSeq++
+	sum := sha256.Sum256([]byte(t.Name() + strconv.Itoa(schemaSeq)))
 	schema := "oauth2_mig_" + hex.EncodeToString(sum[:8])
 	db, err := sql.Open("pgx", base)
 	if err != nil {
@@ -334,12 +337,9 @@ func embeddedMigrationCount(t *testing.T) int {
 }
 
 // TestMigrateRejectsChecksumMismatchBeforeApplyingPending asserts that when a
-// database records noncontiguous versions (say 1 and 3) and the binary also
-// introduces version 2 but carries a mismatched checksum for version 3, the
-// runner rejects the applied history *before* committing the pending migration
-// 2. The alternative order (apply 2 first, then discover the 3 mismatch) would
-// let Open modify the schema and then fail, leaving the database ahead of a
-// refused start.
+// DB records noncontiguous versions (say 1 and 3, with 3 mismatched) while 2 is
+// pending, the runner rejects the edited history *before* committing 2, so Open
+// never modifies the schema and then fails ahead of a refused start.
 func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
 	dsn := isolatedDSN(t, testDSN(t))
 	ctx := context.Background()
@@ -389,5 +389,102 @@ func TestMigrateRejectsChecksumMismatchBeforeApplyingPending(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("version 2 was applied before the checksum mismatch was detected (rows=%d)", n)
+	}
+}
+
+// TestStatusReadOnly reports empty/pending/current/up-to-date without mutation.
+func TestStatusEmptyDSN(t *testing.T) {
+	for _, dsn := range []string{"", "   "} {
+		if _, err := Status(context.Background(), dsn); err == nil {
+			t.Fatalf("Status(%q) = nil, want error", dsn)
+		}
+	}
+}
+
+func TestStatusEmptySchema(t *testing.T) {
+	dsn := isolatedDSN(t, testDSN(t))
+	st, err := Status(context.Background(), dsn)
+	if err != nil || st.Driver != "postgres" || !st.DatabaseExists || st.CurrentVersion != 0 || len(st.Applied) != 0 || len(st.Pending) != embeddedMigrationCount(t) || st.UpToDate || st.Pending == nil || st.Applied == nil {
+		t.Fatalf("Status(empty) = %+v, err=%v", st, err)
+	}
+}
+
+func TestStatusCurrentAndPending(t *testing.T) {
+	dsn := isolatedDSN(t, testDSN(t))
+	want := embeddedMigrationCount(t)
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	st, err := Status(context.Background(), dsn)
+	if err != nil || !st.UpToDate || len(st.Pending) != 0 || st.CurrentVersion != want || st.LatestVersion != want {
+		t.Fatalf("Status(current) = %+v, err=%v", st, err)
+	}
+}
+
+func TestStatusTamperedChecksumAndFutureVersion(t *testing.T) {
+	dsn := isolatedDSN(t, testDSN(t))
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`UPDATE schema_migrations SET checksum = 'tampered' WHERE version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Status(context.Background(), dsn); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("Status = %v, want checksum refusal", err)
+	}
+	dsn2 := isolatedDSN(t, testDSN(t))
+	s2, err := Open(dsn2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s2.Close()
+	db2, err := sql.Open("pgx", dsn2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+	if _, err := db2.Exec(`INSERT INTO schema_migrations (version, checksum) VALUES (999, 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Status(context.Background(), dsn2); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("Status = %v, want newer refusal", err)
+	}
+}
+
+// TestStatusPending asserts a partially migrated schema reports the pending
+// remainder without applying it (read-only).
+func TestStatusPending(t *testing.T) {
+	dsn := isolatedDSN(t, testDSN(t))
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	body, err := migrations.ReadFile("migrations/0001_initial.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (version integer PRIMARY KEY, checksum text NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, checksum) VALUES (1, $1)`, checksumOf(body)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Status(context.Background(), dsn)
+	if err != nil || st.CurrentVersion != 1 || len(st.Applied) != 1 || len(st.Pending) != embeddedMigrationCount(t)-1 {
+		t.Fatalf("Status(pending) = %+v, err=%v", st, err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 2`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("Status applied version 2 (rows=%d, err=%v)", n, err)
 	}
 }
