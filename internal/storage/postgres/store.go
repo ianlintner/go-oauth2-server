@@ -26,6 +26,12 @@ var _ oauth.Store = (*Store)(nil)
 // Open connects to an existing PostgreSQL database and applies the embedded schema.
 // The DSN must be supplied explicitly; it is never logged or included in errors.
 func Open(dsn string) (*Store, error) {
+	return OpenContext(context.Background(), dsn)
+}
+
+// OpenContext is Open with a caller-supplied context bounding the connection
+// and migration work, so an operator CLI can cap it (migrate --timeout).
+func OpenContext(ctx context.Context, dsn string) (*Store, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("postgres: empty DSN")
 	}
@@ -35,7 +41,6 @@ func Open(dsn string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(16)
-	ctx := context.Background()
 	if err = db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)

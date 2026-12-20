@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -39,6 +38,10 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "migrate: --timeout must be greater than zero")
 		return 2
 	}
+	if *allowMissingFlag && !*statusFlag {
+		fmt.Fprintln(stderr, "migrate: --allow-missing only applies to --status")
+		return 2
+	}
 
 	// When --dsn is set, override OAUTH2_STORAGE_DSN while preserving every
 	// environment, scheme, TLS and conformance check config.LoadStorage applies.
@@ -59,16 +62,6 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag)
 	defer cancel()
-	// With --status on a SQLite file DSN, a missing database file is an
-	// operator error (a typo'd path must not masquerade as a healthy pending
-	// state) unless --allow-missing explicitly permits inspecting an absent
-	// database.
-	if *statusFlag && cfg.StorageDriver == "sqlite" && cfg.StorageDSN != sqlite.MemoryDSN && !*allowMissingFlag {
-		if _, err := os.Stat(cfg.StorageDSN); errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stderr, "migrate: database file %q does not exist (use --allow-missing to inspect an absent database)\n", cfg.StorageDSN)
-			return 1
-		}
-	}
 	var st migration.Status
 	if *statusFlag {
 		st, err = readStatus(ctx, cfg.StorageDriver, cfg.StorageDSN)
@@ -77,6 +70,14 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "migrate: %v\n", err)
+		return 1
+	}
+	// A typo'd SQLite path must not masquerade as a healthy pending state:
+	// sqlite.Status reports DatabaseExists=false for a missing file, so surface
+	// that as an operator error unless --allow-missing explicitly permits
+	// inspecting an absent database. Postgres and :memory: are unaffected.
+	if *statusFlag && !*allowMissingFlag && cfg.StorageDriver == "sqlite" && cfg.StorageDSN != sqlite.MemoryDSN && !st.DatabaseExists {
+		fmt.Fprintf(stderr, "migrate: database file %q does not exist (use --allow-missing to inspect an absent database)\n", cfg.StorageDSN)
 		return 1
 	}
 
@@ -98,14 +99,14 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 func applyAndReadStatus(ctx context.Context, driver, dsn string) (migration.Status, error) {
 	switch driver {
 	case "postgres":
-		s, err := postgres.Open(dsn)
+		s, err := postgres.OpenContext(ctx, dsn)
 		if err != nil {
 			return migration.Status{}, err
 		}
 		defer s.Close()
 		return postgres.Status(ctx, dsn)
 	case "sqlite":
-		s, err := sqlite.Open(dsn)
+		s, err := sqlite.OpenContext(ctx, dsn)
 		if err != nil {
 			return migration.Status{}, err
 		}

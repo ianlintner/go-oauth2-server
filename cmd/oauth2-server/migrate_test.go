@@ -121,6 +121,7 @@ func TestMigrateCLIUsageAndConfigErrors(t *testing.T) {
 		{"--dsn", "mysql://u:***@h/db"},
 		{"--timeout", "0s"},
 		{"--timeout", "-1s"},
+		{"--allow-missing"}, // only applies to --status
 	}
 	for _, args := range cases {
 		code, out, _ := runMigrateCLI(t, args...)

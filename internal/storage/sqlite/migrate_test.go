@@ -340,6 +340,17 @@ func TestStatusMemoryDSN(t *testing.T) {
 	}
 }
 
+// TestOpenContextHonorsCancellation asserts the context is threaded through
+// Open, so a caller (migrate --timeout) can bound the connection/migration
+// work rather than relying on Open's internal context.Background.
+func TestOpenContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	if _, err := OpenContext(ctx, filepath.Join(t.TempDir(), "m.db")); err == nil {
+		t.Fatal("OpenContext(cancelled) succeeded, want an error")
+	}
+}
+
 func TestStatusMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "db.sqlite")
 	st, err := Status(context.Background(), path)

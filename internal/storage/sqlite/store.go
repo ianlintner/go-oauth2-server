@@ -46,6 +46,12 @@ var _ oauth.Store = (*Store)(nil)
 // absent) and applies the embedded migrations. It refuses a database written
 // by a newer binary. The caller must Close the Store.
 func Open(dsn string) (*Store, error) {
+	return OpenContext(context.Background(), dsn)
+}
+
+// OpenContext is Open with a caller-supplied context bounding the connection
+// and migration work, so an operator CLI can cap it (migrate --timeout).
+func OpenContext(ctx context.Context, dsn string) (*Store, error) {
 	if dsn == "" {
 		return nil, errors.New("sqlite: empty DSN")
 	}
@@ -90,7 +96,6 @@ func Open(dsn string) (*Store, error) {
 	db.SetMaxIdleConns(maxConns)
 	db.SetConnMaxLifetime(0) // never recycle: the memory DB lives on its connection
 
-	ctx := context.Background()
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: open %q: %w", dsn, err)
