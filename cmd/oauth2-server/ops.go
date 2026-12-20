@@ -80,16 +80,18 @@ func runHealthcheck(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag)
 	defer cancel()
+	// #nosec G107 G704 -- targetURL is an operator-supplied CLI flag or a
+	// validated OAUTH2_ADDR host:port, constrained to the http/https scheme.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "healthcheck: %v\n", err)
 		return 1
 	}
-	// #nosec G107 -- targetURL is operator-supplied CLI flag or OAUTH2_ADDR validated to http/https scheme
 	client := &http.Client{
 		Timeout:       *timeoutFlag,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// #nosec G704 -- targetURL is operator-supplied and scheme-validated.
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(stderr, "healthcheck: %v\n", err)

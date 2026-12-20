@@ -375,12 +375,18 @@ func TestStatusTamperedChecksumAndFutureVersion(t *testing.T) {
 	if _, err := Status(context.Background(), path); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("Status(tampered) = %v, want checksum refusal", err)
 	}
-	db = openRaw(t, path)
-	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'future', 'x', 0)`); err != nil {
+	path2 := filepath.Join(t.TempDir(), "m2.db")
+	s2, err := Open(path2)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.Close()
-	if _, err := Status(context.Background(), path); err == nil || !strings.Contains(err.Error(), "newer") {
+	_ = s2.Close()
+	db2 := openRaw(t, path2)
+	if _, err := db2.Exec(`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'future', 'x', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db2.Close()
+	if _, err := Status(context.Background(), path2); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("Status(future) = %v, want newer refusal", err)
 	}
 }
@@ -408,8 +414,7 @@ func TestStatusPathWithQuestionAndPercent(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.Close()
-	st, err := Status(context.Background(), path)
-	if err != nil || !st.UpToDate {
+	if st, err := Status(context.Background(), path); err != nil || !st.UpToDate {
 		t.Fatalf("Status(path with ? and percent) = %+v, err=%v", st, err)
 	}
 }

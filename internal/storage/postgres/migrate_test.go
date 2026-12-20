@@ -441,10 +441,21 @@ func TestStatusTamperedChecksumAndFutureVersion(t *testing.T) {
 	if _, err := Status(context.Background(), dsn); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("Status = %v, want checksum refusal", err)
 	}
-	if _, err := db.Exec(`INSERT INTO schema_migrations (version, checksum) VALUES (999, 'x')`); err != nil {
+	dsn2 := isolatedDSN(t, testDSN(t))
+	s2, err := Open(dsn2)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Status(context.Background(), dsn); err == nil || !strings.Contains(err.Error(), "newer") {
+	_ = s2.Close()
+	db2, err := sql.Open("pgx", dsn2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+	if _, err := db2.Exec(`INSERT INTO schema_migrations (version, checksum) VALUES (999, 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Status(context.Background(), dsn2); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("Status = %v, want newer refusal", err)
 	}
 }
