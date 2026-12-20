@@ -52,8 +52,7 @@ jobs:
           sarif_file: gitleaks.sarif
           category: gitleaks
 
-  # Advisory: known-vulnerability scan of the locked dependency set (advisories only).
-  # Uses the upstream reusable workflow; reports but does not fail on findings.
+  # BLOCKING: known-vulnerability scan of the locked dependency set.
   osv-scanner:
     permissions:
       actions: read
@@ -64,7 +63,7 @@ jobs:
       scan-args: |-
         --recursive
         ./
-      fail-on-vuln: false
+      fail-on-vuln: true
       upload-sarif: true
 
   # Advisory: workflow hardening / supply-chain lint of these GitHub Actions.
@@ -83,7 +82,7 @@ jobs:
         with:
           advanced-security: true
 
-  # Advisory: static analysis via Semgrep (default + secrets + jwt + golang/gosec).
+  # BLOCKING: static analysis via Semgrep (default + secrets + jwt + golang/gosec).
   semgrep:
     runs-on: ubuntu-latest
     permissions:
@@ -103,6 +102,7 @@ jobs:
           SEMGREP_SEND_METRICS: "off"
         run: >-
           semgrep scan
+          --error
           --metrics=off
           --config p/default
           --config p/secrets
@@ -118,8 +118,7 @@ jobs:
           sarif_file: semgrep.sarif
           category: semgrep
 
-  # Advisory: Go static security analyzer (gosec). Reports but does not fail,
-  # so real findings are triaged by the auditor rather than blocking CI here.
+  # BLOCKING: Go static security analyzer (gosec).
   gosec:
     runs-on: ubuntu-latest
     permissions:
@@ -133,7 +132,7 @@ jobs:
       - name: Run gosec
         uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
-          args: "-no-fail -fmt sarif -out gosec.sarif ./..."
+          args: "-fmt sarif -out gosec.sarif ./..."
 
       - name: Upload SARIF
         if: always()

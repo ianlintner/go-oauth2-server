@@ -22,19 +22,31 @@ func Trace(log *slog.Logger, next http.Handler) http.Handler {
 		}
 	})
 }
+
 func traceID(value string) string {
 	parts := strings.Split(value, "-")
 	if len(parts) != 4 || parts[0] != "00" || len(parts[1]) != 32 || len(parts[2]) != 16 || len(parts[3]) != 2 {
 		return ""
 	}
-	for _, part := range parts[1:] {
+	if parts[1] == strings.Repeat("0", 32) || parts[2] == strings.Repeat("0", 16) {
+		return ""
+	}
+	var traceBytes []byte
+	for i, part := range parts[1:] {
 		raw, err := hex.DecodeString(part)
 		if err != nil || hex.EncodeToString(raw) != part {
 			return ""
 		}
+		if i == 0 {
+			traceBytes = raw
+		}
 	}
-	if parts[1] == strings.Repeat("0", 32) || parts[2] == strings.Repeat("0", 16) {
-		return ""
+	// Emit only canonical lowercase digits, never a slice of the request header.
+	const hexDigits = "0123456789abcdef"
+	var out [32]byte
+	for i, b := range traceBytes {
+		out[i*2] = hexDigits[b>>4]
+		out[i*2+1] = hexDigits[b&0x0f]
 	}
-	return parts[1]
+	return string(out[:])
 }
