@@ -341,7 +341,22 @@ func TestReleaseDocsStateDeploymentAndRecoveryFacts(t *testing.T) {
 		"SQLite", "PostgreSQL", "no MongoDB", "distroless",
 		"migrate --status", "container-smoke.sh", "release-gate.sh",
 	)
-	requireNotContains(t, path, body, "transaction-scoped advisory lock")
+	requireNotContains(t, path, body, "transaction-scoped advisory lock",
+		"root-owned `0600` mount fails at startup", "config loader refuses")
+}
+
+func TestReleaseKeyPermissionClaimMatchesConfigLoader(t *testing.T) {
+	body := readRepoFile(t, "docs/release.md")
+	requireContains(t, "docs/release.md", body,
+		"does **not** check ownership", "fails at read time")
+
+	// Source of truth: the loader checks only permission bits. If an ownership
+	// check is ever added, the runbook's mechanism claim must be updated too.
+	config := readRepoFile(t, "internal/config/config.go")
+	requireContains(t, "internal/config/config.go", config,
+		"perm&0o077 != 0", "info.Mode().Perm()&0o077 != 0")
+	requireNotContains(t, "internal/config/config.go", config,
+		"must be owned by UID", "must be owned by the container user")
 }
 
 func TestPostgresObservabilityStatesSessionLevelLock(t *testing.T) {

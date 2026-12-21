@@ -232,6 +232,9 @@ func TestSupportPolicyAndReleaseRunbookAreConsistent(t *testing.T) {
 		"no MongoDB", "65532", "0600", "sslmode=verify-full",
 		"forward-only", "gh attestation verify", "vX.Y.Z")
 
+	requireNotContains(t, "docs/release.md", release,
+		"root-owned `0600` mount fails at startup", "config loader refuses")
+
 	observability := repoFile(t, "docs/operations-postgres-observability.md")
 	requireContains(t, "docs/operations-postgres-observability.md", observability,
 		"session-level advisory lock")

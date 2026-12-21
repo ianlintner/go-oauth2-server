@@ -27,8 +27,10 @@ built-in `HEALTHCHECK` that runs `oauth2-server healthcheck`.
 
 Files mounted into the container at `OAUTH2_SIGNING_KEY_FILE` and
 `OAUTH2_MTLS_KEY` MUST be owned by `65532:65532` with mode `0600` (or `0400`).
-The config loader refuses group- or world-accessible key files; a root-owned
-`0600` mount fails at startup. Prepare key material before starting the
+The config loader checks only permission bits (it refuses group- or
+world-accessible files); it does **not** check ownership. A root-owned `0600`
+file passes config validation but cannot be read by UID `65532`, so the process
+fails at read time with a permission error. Prepare key material before starting the
 container, for example:
 
 ```sh
