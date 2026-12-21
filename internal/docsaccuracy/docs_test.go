@@ -329,3 +329,66 @@ func TestDocsClaimsMatchImplementation(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseDocsStateDeploymentAndRecoveryFacts guards the release runbook
+// against silently losing the operational facts that container and upgrade
+// procedures depend on.
+func TestReleaseDocsStateDeploymentAndRecoveryFacts(t *testing.T) {
+	const path = "docs/release.md"
+	body := readRepoFile(t, path)
+	requireContains(t, path, body,
+		"65532", "0600", "sslmode", "forward-only", "gh attestation verify",
+		"SQLite", "PostgreSQL", "no MongoDB", "distroless",
+		"migrate --status", "container-smoke.sh", "release-gate.sh",
+	)
+	requireNotContains(t, path, body, "transaction-scoped advisory lock",
+		"root-owned `0600` mount fails at startup", "config loader refuses")
+}
+
+func TestReleaseKeyPermissionClaimMatchesConfigLoader(t *testing.T) {
+	body := readRepoFile(t, "docs/release.md")
+	requireContains(t, "docs/release.md", body,
+		"does **not** check ownership", "fails at read time")
+
+	// Source of truth: the loader checks only permission bits. If an ownership
+	// check is ever added, the runbook's mechanism claim must be updated too.
+	config := readRepoFile(t, "internal/config/config.go")
+	requireContains(t, "internal/config/config.go", config,
+		"perm&0o077 != 0", "info.Mode().Perm()&0o077 != 0")
+	requireNotContains(t, "internal/config/config.go", config,
+		"must be owned by UID", "must be owned by the container user")
+}
+
+func TestPostgresObservabilityStatesSessionLevelLock(t *testing.T) {
+	const path = "docs/operations-postgres-observability.md"
+	body := readRepoFile(t, path)
+	requireContains(t, path, body,
+		"session-level advisory lock", "pg_advisory_lock",
+		"oauth2-server migrate --status", "docs/release.md",
+	)
+	requireNotContains(t, path, body, "transaction-scoped advisory lock")
+}
+
+func TestSecurityPolicyDoesNotClaimShippedV1(t *testing.T) {
+	body := readRepoFile(t, "SECURITY.md")
+	requireContains(t, "SECURITY.md", body,
+		"Security Advisories", "1.0.x", "v1.0.0", "main", "go 1.26.x",
+	)
+	requireNotContains(t, "SECURITY.md", body,
+		"v1.0.0 has been released", "v1.0.0 is available", "There are no releases yet",
+	)
+}
+
+func TestReadmeDocumentsOperationalCommandsAndReleaseRunbook(t *testing.T) {
+	body := readRepoFile(t, "README.md")
+	requireContains(t, "README.md", body,
+		"oauth2-server migrate", "oauth2-server version", "oauth2-server healthcheck",
+		"docs/release.md", "public contract", "v1.0.0",
+	)
+	requireNotContains(t, "README.md", body, "Not production-ready")
+}
+
+func TestMainDoesNotRetainSkeletonScopeMarker(t *testing.T) {
+	requireNotContains(t, "cmd/oauth2-server/main.go",
+		readRepoFile(t, "cmd/oauth2-server/main.go"), "Skeleton scope")
+}
