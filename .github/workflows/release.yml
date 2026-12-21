@@ -1,0 +1,255 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Revision to rehearse
+        type: string
+        required: true
+        default: 'main'
+      version:
+        description: Candidate version (no tag or publication)
+        type: string
+        required: true
+        default: 'v1.0.0-rc.1'
+
+permissions: {}
+
+concurrency:
+  group: release-run-${{ github.event_name }}-${{ github.ref }}-${{ inputs.ref }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  verify-gate:
+    name: Verify release gate
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        name: Reject external PR revisions before running repository code
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            branches=$(git for-each-ref --contains "$commit" --format='%(refname)' refs/remotes/origin/)
+            [[ -n $branches ]] || { echo 'Rehearsal requires a commit on a repository branch' >&2; exit 1; }
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate candidate
+        env:
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            bash scripts/release-gate.sh --mode rehearsal --version "$RELEASE_VERSION" > gate.json
+          else
+            bash scripts/release-gate.sh --mode tag --version "$RELEASE_VERSION" > gate.json
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gate
+          path: gate.json
+          if-no-files-found: error
+
+  rehearsal:
+    name: Rehearse without publishing
+    if: github.event_name == 'workflow_dispatch'
+    needs: [verify-gate]
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - &checkout-candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - &check-candidate
+        name: Reject any ref movement since verification
+        env:
+          VERIFIED_SHA: ${{ needs.verify-gate.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+      - *setup-go
+      - &qemu
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          cache-image: false
+      - &buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
+      - &package
+        name: Package static Linux binaries
+        id: package
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          printf 'commit=%s\ndate=%s\n' "$commit" "$date" >> "$GITHUB_OUTPUT"
+          info=github.com/ianlintner/go-oauth2-server/internal/buildinfo
+          flags="-s -w -X $info.Version=$VERSION -X $info.Commit=$commit -X $info.Date=$date"
+          mkdir dist
+          for arch in amd64 arm64; do
+            stage="dist/stage/$arch"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "$flags" \
+              -o "$stage/oauth2-server" ./cmd/oauth2-server
+            tar -czf "dist/go-oauth2-server-${VERSION}-linux-${arch}.tar.gz" -C "$stage" oauth2-server
+          done
+          (cd dist && sha256sum -- *.tar.gz > checksums.txt)
+      - name: Export local multi-platform image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: &build-args |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ steps.package.outputs.commit }}
+            DATE=${{ steps.package.outputs.date }}
+          push: false
+          outputs: type=oci,dest=dist/image.oci.tar
+          sbom: true
+          provenance: mode=max
+      - run: bash scripts/container-smoke.sh
+      - &binary-sbom
+        name: Inventory uncompressed staging files
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: dist/stage
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-rehearsal
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+            dist/sbom.spdx.json
+            dist/image.oci.tar
+
+  publish:
+    name: Publish approved tag
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-gate]
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # Create the release and attach files.
+      packages: write # Push the versioned GHCR image.
+      id-token: write # Obtain a signing identity via OIDC.
+      attestations: write # Record provenance and SPDX attestations.
+    env:
+      VERSION: ${{ github.ref_name }}
+      IMAGE: ghcr.io/ianlintner/go-oauth2-server
+    steps:
+      - *checkout-candidate
+      - *check-candidate
+      - *setup-go
+      - *qemu
+      - *buildx
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse moved tags, duplicates and inconclusive lookups
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          remote=$(git ls-remote --exit-code origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")
+          target=$(awk 'END {print $1}' <<< "$remote")
+          [[ $target == "$GITHUB_SHA" && $target == "$(git rev-parse HEAD)" ]]
+          if result=$(gh release view "$VERSION" 2>&1); then
+            echo "Release $VERSION already exists" >&2
+            exit 1
+          elif [[ $result != 'release not found' ]]; then
+            echo "$result" >&2
+            exit 1
+          fi
+          if result=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1); then
+            echo "Image ${IMAGE}:${VERSION} already exists" >&2
+            exit 1
+          elif [[ $result != *"${IMAGE}:${VERSION}: not found" ]]; then
+            echo "$result" >&2
+            exit 1
+          fi
+      - *package
+      - *binary-sbom
+      - name: Push versioned image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: *build-args
+          tags: ghcr.io/ianlintner/go-oauth2-server:${{ env.VERSION }}
+          push: true
+          sbom: true
+          provenance: mode=max
+      - name: Extract both image inventories from the published index
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .SBOM}}' > inventories.json
+          for arch in amd64 arm64; do
+            jq -e --arg platform "linux/$arch" '.[$platform].SPDX | select(.spdxVersion)' \
+              inventories.json > "image-$arch.spdx.json"
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/ianlintner/go-oauth2-server
+          subject-digest: ${{ steps.image.outputs.digest }}
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ghcr.io/ianlintner/go-oauth2-server
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: image-amd64.spdx.json
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ghcr.io/ianlintner/go-oauth2-server
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: image-arm64.spdx.json
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: &assets |
+            dist/*.tar.gz
+            dist/checksums.txt
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: *assets
+          sbom-path: dist/sbom.spdx.json
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ $VERSION == *-rc.* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" --verify-tag --generate-notes "${flags[@]}" \
+            dist/*.tar.gz dist/checksums.txt dist/sbom.spdx.json
