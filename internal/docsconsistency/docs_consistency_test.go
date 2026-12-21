@@ -211,3 +211,39 @@ func TestResourceClaimIsConsistentAcrossDocs(t *testing.T) {
 	requireNotContains(t, "docs/oidc-session.md", oidc, "Not supported yet", "not this epic")
 	requireContains(t, "docs/oidc-session.md", oidc, "docs/resource.md")
 }
+
+// TestSupportPolicyAndReleaseRunbookAreConsistent guards the G-REL.5 docs
+// against reverting to a pre-release-only security policy or an inaccurate
+// Postgres advisory-lock claim.
+func TestSupportPolicyAndReleaseRunbookAreConsistent(t *testing.T) {
+	security := repoFile(t, "SECURITY.md")
+	requireContains(t, "SECURITY.md", security,
+		"Security Advisories", "1.0.x", "go 1.26.x", "main", "v1.0.0")
+	requireNotContains(t, "SECURITY.md", security, "There are no releases yet")
+
+	changelog := repoFile(t, "CHANGELOG.md")
+	requireContains(t, "CHANGELOG.md", changelog,
+		"## [Unreleased]", "G-OIDC", "G-10", "G-11", "G-REL", "### Upgrade Notes",
+		"1.26.12", "65532", "0600")
+	requireNotContains(t, "CHANGELOG.md", changelog, "## [1.0.0]")
+
+	release := repoFile(t, "docs/release.md")
+	requireContains(t, "docs/release.md", release,
+		"no MongoDB", "65532", "0600", "sslmode=verify-full",
+		"forward-only", "gh attestation verify", "vX.Y.Z")
+
+	observability := repoFile(t, "docs/operations-postgres-observability.md")
+	requireContains(t, "docs/operations-postgres-observability.md", observability,
+		"session-level advisory lock")
+	requireNotContains(t, "docs/operations-postgres-observability.md", observability,
+		"transaction-scoped advisory lock")
+
+	readme := repoFile(t, "README.md")
+	requireContains(t, "README.md", readme,
+		"oauth2-server migrate", "oauth2-server version", "oauth2-server healthcheck",
+		"docs/release.md", "internal/*", "v1.0.0")
+	requireNotContains(t, "README.md", readme, "Not production-ready")
+
+	main := repoFile(t, "cmd/oauth2-server/main.go")
+	requireNotContains(t, "cmd/oauth2-server/main.go", main, "Skeleton scope")
+}

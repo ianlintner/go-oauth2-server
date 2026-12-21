@@ -34,6 +34,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   throttling, constant-time secret comparison, authorization-code replay
   revocation, and refresh-token rotation with a bound family lifetime.
 
+### Added (post-baseline, still Unreleased)
+
+- `G-OIDC`: OIDC `auth_time`, `max_age` and `prompt` (`none`/`login`/`consent`)
+  semantics, including preservation of `max_age` across the login round trip
+  and the documented error-code behavior.
+- `G-10`: RFC 9207 `iss` parameter, `form_post` response mode, JWKS HTTP
+  caching (`Cache-Control: public, max-age=300`), RSA-3072 generated keys by
+  default (2048-bit floor retained for imported legacy verification keys), the
+  version-1 JSON keyring and `oauth2-server rotate-key`.
+- `G-11`: RFC 9728 protected resource metadata (root and path-insertion
+  discovery plus the `/oauth/userinfo` `resource_metadata` challenge), RFC 9701
+  JWT-secured introspection (`application/token-introspection+jwt`), RFC 8707
+  multi-resource indicators and audience propagation, and RFC 9470 step-up
+  `acr`/`acr_values` persistence and claims.
+- `G-REL`: SQLite pre-apply checksum validation and concurrent-open
+  serialization, read-only migration status (`sqlite.Status` /
+  `postgres.Status`), the `oauth2-server migrate`, `oauth2-server version` and
+  `oauth2-server healthcheck` CLIs, a digest-pinned distroless `Dockerfile`
+  with `scripts/container-smoke.sh`, CodeQL/Semgrep alert fixes and fail-closed
+  security scanners, a release-gate CLI with owner-tag release workflow and
+  write-free rehearsal, plus SBOM and provenance attestations.
+
+### Upgrade Notes
+
+- Schema migrations are forward-only. Back up the database before upgrading;
+  the binary refuses a downgrade with `database schema version N is newer than
+  this binary supports`. See [`docs/release.md`](docs/release.md) for SQLite
+  and PostgreSQL backup and rollback procedures.
+- Container deployments run as UID `65532`; mounted `OAUTH2_SIGNING_KEY_FILE`
+  and `OAUTH2_MTLS_KEY` files MUST be owned by `65532:65532` with mode `0600`
+  (or `0400`).
+- The toolchain floor is Go `1.26.12`, matching `go.mod`.
+
 ### Security
 
 - Bound refresh-token family lifetime and gated refresh issuance.

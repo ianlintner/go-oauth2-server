@@ -2,7 +2,7 @@
 
 Go port of [`rust-oauth2-server`](https://github.com/ianlintner/rust-oauth2-server), developed against the shared cross-language conformance fixtures used by [`typescript-oauth2-server`](https://github.com/ianlintner/typescript-oauth2-server).
 
-**Status:** claimed conformance profiles: core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening, and resource (22 stable hardening scenarios and 18 stable resource scenarios at the pin); staged OAuth implementation with PostgreSQL storage and opt-in HTTP telemetry; see [`docs/operations-postgres-observability.md`](docs/operations-postgres-observability.md) for limits. See [`docs/hardening.md`](docs/hardening.md) for the honest claim scope: 22 stable hardening scenarios at `d033aeb` and a 10/18 contract MUST-stable denominator, with 100% (18/18) MUST-stable re-certification reserved for `V-10` after `C-V1-PROMOTE-C`. Not production-ready and not a claim of full server parity.
+**Status:** claimed conformance profiles: core, token-lifecycle, oidc-basic, extended-grants, sender-constrained, operations and hardening, and resource (22 stable hardening scenarios and 18 stable resource scenarios at the pin); staged OAuth implementation with PostgreSQL storage and opt-in HTTP telemetry; see [`docs/operations-postgres-observability.md`](docs/operations-postgres-observability.md) for limits. See [`docs/hardening.md`](docs/hardening.md) for the honest claim scope: 22 stable hardening scenarios at `d033aeb` and a 10/18 contract MUST-stable denominator, with 100% (18/18) MUST-stable re-certification reserved for `V-10` after `C-V1-PROMOTE-C`. `v1.0.0` has not been tagged yet; see the public-contract stability boundary below and the release runbook in [`docs/release.md`](docs/release.md).
 
 ## What is implemented
 
@@ -29,7 +29,7 @@ Access tokens and ID tokens are signed RS256 only; JWKS advertises `RS256` and d
 ## What is deliberately not implemented
 
 - Implicit and ROPC grants (rejected), and administrative APIs; no OpenTelemetry span export or collector. Social login is implemented (see [`docs/social-login.md`](docs/social-login.md)) and the `operations` profile is claimed below; the 9 persistence drafts and the admin-api profile (0 scenarios) are not in this claim. Only the profiles named in `conformance.yaml` are exercised against the pinned contract, not every scenario in the contract.
-- No production deployment, release, or claim of spec compliance beyond the fixtures below passing.
+- Deployment and release procedures are documented in [`docs/release.md`](docs/release.md); conformance profiles above describe only the fixtures that pass at the pinned contract.
 
 ## Conformance contract
 
@@ -88,6 +88,39 @@ Password-hash work is bounded in-process:
 - A negative value disables the corresponding limit. Conformance mode defaults both to disabled unless set.
 
 The limiters are per process: with several replicas the effective budgets multiply by the replica count. Clients that previously saw `401 invalid_client` for a burst of failures now see `429 temporarily_unavailable` once over budget.
+
+## Public contract stability boundary
+
+Semantic versioning covers a public contract only once `v1.0.0` is tagged. That
+contract is the `cmd/oauth2-server` CLI subcommands (`migrate`, `rotate-key`,
+`version`, `healthcheck`), the HTTP/OAuth2/OIDC endpoints, the `OAUTH2_*`
+environment variables, and the SQLite/PostgreSQL schema migrations. All
+`internal/*` Go packages are private implementation details and are not a
+stable Go library API. Tagging `v1.0.0` and final `>=90%` MUST-stable
+re-certification happen in `V-10`; until then no released-version compatibility
+promise exists. Supported versions and the planned `1.0.x` security window are
+in [`SECURITY.md`](SECURITY.md).
+
+## Operational commands and containers
+
+Inspect or apply embedded schema migrations before starting a new binary:
+
+```sh
+oauth2-server migrate --status            # human-readable migration state
+oauth2-server migrate --status --json     # machine-readable migration state
+oauth2-server migrate [--dsn DSN]         # apply forward-only migrations
+oauth2-server version                     # build version, commit and date
+oauth2-server healthcheck                 # probe a /health endpoint (container HEALTHCHECK)
+```
+
+`migrate --status` needs no signing secrets and is safe to run in an init
+container or deployment hook. The [`Dockerfile`](Dockerfile) builds a
+digest-pinned `gcr.io/distroless/static-debian12:nonroot` image running as UID
+`65532` with `OAUTH2_ADDR=0.0.0.0:8080`, `OAUTH2_ENVIRONMENT=production` and a
+built-in healthcheck; `scripts/container-smoke.sh` verifies the image, keys and
+CLI end to end. Key files mounted into the container MUST be owned by
+`65532:65532` with mode `0600`. See [`docs/release.md`](docs/release.md) for
+backup, upgrade, verification and partial-publish recovery procedures.
 
 ## Building and testing
 

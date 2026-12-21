@@ -21,13 +21,26 @@ When reporting, please include:
 
 ## Supported versions
 
-There are no releases yet. Security fixes are landed on the `main` branch only;
-older commits are not patched separately.
+`v1.0.0` has **not been tagged yet**. Until the owner tags `v1.0.0`, security
+fixes land on the `main` branch only; older commits are not patched separately.
 
 | Version            | Security fixes |
 | ------------------ | -------------- |
 | Latest `main`      | Yes            |
 | pre-1.0 commits    | No             |
+
+Once `v1.0.0` ships, the planned `1.0.x` support window is:
+
+| Release line                  | Security fixes |
+| ----------------------------- | -------------- |
+| Latest `1.0.x` minor/patch    | Yes            |
+| Older `1.0.x` minor/patch     | No             |
+| Pre-1.0 commits (`0.x`)       | No             |
+
+Security fixes for the `1.0.x` line are delivered on its latest minor/patch
+release. Go patch upgrades track the pinned `go 1.26.x` toolchain line until
+`1.1.0` is released or 12 months have elapsed since `1.0.0`, whichever is
+later. There are no backports to unreleased pre-1.0 commits (`0.x`).
 
 ## Response expectations
 
