@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,9 +36,7 @@ func Check(o Options) Report {
 		r.Errors = append(r.Errors, "invalid release mode")
 	}
 	if o.SHA == "" {
-		cmd := exec.Command("git", "rev-parse", "HEAD")
-		cmd.Dir = o.Repo
-		head, err := cmd.Output()
+		head, err := repoGit(o.Repo, "rev-parse", "HEAD").Output()
 		if err != nil {
 			r.Errors = append(r.Errors, "cannot resolve git HEAD")
 		}
@@ -59,20 +58,29 @@ func Check(o Options) Report {
 	return r
 }
 
+// Explicit .git accepts linked worktrees but never searches parent directories.
+// Drop hook and caller overrides so all three queries use the same repository.
+func repoGit(repo string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", "--git-dir=.git", "--no-replace-objects")
+	cmd.Dir = repo
+	cmd.Args = append(cmd.Args, args...)
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_")
+	})
+	return cmd
+}
+
 func (r *Report) checkAncestry(repo, ref string) {
 	if ref == "" || ref == "origin/main" {
 		const remote = "refs/remotes/origin/main"
 		ref = remote
-		probe := exec.Command("git", "show-ref", "--verify", "--quiet", remote)
-		probe.Dir = repo
+		probe := repoGit(repo, "show-ref", "--verify", "--quiet", remote)
 		if err := probe.Run(); err != nil && probe.ProcessState != nil && probe.ProcessState.ExitCode() == 1 {
 			ref = "refs/heads/main"
 		}
 	}
 	// Keep both revisions after the option terminator, even for a caller-supplied ref.
-	cmd := exec.Command("git", "merge-base", "--is-ancestor", "--")
-	cmd.Dir = repo
-	cmd.Args = append(cmd.Args, r.SHA, ref)
+	cmd := repoGit(repo, "merge-base", "--is-ancestor", "--", r.SHA, ref)
 	if err := cmd.Run(); err != nil {
 		r.Errors = append(r.Errors, "cannot verify commit is an ancestor of "+ref)
 	}

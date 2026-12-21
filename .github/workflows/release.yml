@@ -105,7 +105,7 @@ jobs:
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           printf 'commit=%s\ndate=%s\n' "$commit" "$date" >> "$GITHUB_OUTPUT"
           info=github.com/ianlintner/go-oauth2-server/internal/buildinfo
-          flags="-X $info.Version=$VERSION -X $info.Commit=$commit -X $info.Date=$date"
+          flags="-s -w -X $info.Version=$VERSION -X $info.Commit=$commit -X $info.Date=$date"
           mkdir dist
           for arch in amd64 arm64; do
             stage="dist/stage/$arch"

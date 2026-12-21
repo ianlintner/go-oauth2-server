@@ -111,6 +111,7 @@ func TestGovernance(t *testing.T) {
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -177,6 +178,32 @@ func TestMissingHEAD(t *testing.T) {
 	o := fixture(t)
 	o.SHA = ""
 	reject(t, o, "HEAD")
+}
+
+func TestNoParentDiscovery(t *testing.T) {
+	o := fixture(t)
+	parent := filepath.Dir(o.Repo)
+	git(t, parent, "init", "-b", "main")
+	git(t, parent, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "parent")
+	o.Mode, o.SHA = "tag", ""
+	reject(t, o, "HEAD")
+	o.SHA = git(t, parent, "rev-parse", "HEAD")
+	reject(t, o, "ancestor")
+}
+
+func TestIgnoreAmbientGitDir(t *testing.T) {
+	o, other := tagFixture(t), tagFixture(t)
+	git(t, o.Repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, o.Repo, "commit", "--allow-empty", "-m", "local only")
+	local := git(t, o.Repo, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other.Repo, ".git"))
+	reject(t, o, "ancestor")
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other.Repo, ".git"))
+	reject(t, o, "ancestor")
+	o.MainRef = "main"
+	if r := Check(o); !r.OK || r.SHA != local {
+		t.Fatalf("expected local main %s: %+v", local, r)
+	}
 }
 
 func TestCLI(t *testing.T) {
