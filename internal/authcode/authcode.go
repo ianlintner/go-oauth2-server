@@ -1174,22 +1174,28 @@ func (s *Service) AuthenticateClient(ctx context.Context, authorization string, 
 	return s.authenticateClient(ctx, authorization, p)
 }
 
-// authenticateClient authenticates the caller of the token endpoint using
-// exactly one method, and enforces the method the client registered.
-func (s *Service) authenticateClient(ctx context.Context, authorization string, p oauth.Params) (oauth.Client, error) {
+// authenticateClientWithAudiences is authenticateClient with additional
+// accepted JWT client-assertion audiences (RFC 9126 §2 at /oauth/par).
+func (s *Service) authenticateClientWithAudiences(ctx context.Context, authorization string, p oauth.Params, extraAudiences ...string) (oauth.Client, error) {
 	// Failed attempts are counted per presented client id, known or not, and a
 	// key over budget is refused before any lookup or hash.
 	if id := presentedClientID(authorization, p); id != "" {
 		if !s.clientFails.allow(id, s.clock.Now()) {
 			return oauth.Client{}, errThrottled
 		}
-		c, err := s.authenticateClientUnlimited(ctx, authorization, p)
+		c, err := s.authenticateClientUnlimited(ctx, authorization, p, extraAudiences...)
 		if isInvalidClient(err) {
 			s.clientFails.fail(id, s.clock.Now())
 		}
 		return c, err
 	}
-	return s.authenticateClientUnlimited(ctx, authorization, p)
+	return s.authenticateClientUnlimited(ctx, authorization, p, extraAudiences...)
+}
+
+// authenticateClient authenticates the caller of the token endpoint using
+// exactly one method, and enforces the method the client registered.
+func (s *Service) authenticateClient(ctx context.Context, authorization string, p oauth.Params) (oauth.Client, error) {
+	return s.authenticateClientWithAudiences(ctx, authorization, p)
 }
 
 // presentedClientID returns the client id the caller presented, if any,
@@ -1209,7 +1215,7 @@ func presentedClientID(authorization string, p oauth.Params) string {
 	return id
 }
 
-func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization string, p oauth.Params) (oauth.Client, error) {
+func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization string, p oauth.Params, extraAudiences ...string) (oauth.Client, error) {
 	if authorization != "" {
 		return s.authenticateBasic(ctx, authorization, p)
 	}
@@ -1241,9 +1247,9 @@ func (s *Service) authenticateClientUnlimited(ctx context.Context, authorization
 		}
 		var err error
 		if c.AuthMethod == MethodClientSecretJWT {
-			err = s.verifyClientSecretJWT(ctx, c, p)
+			err = s.verifyClientSecretJWT(ctx, c, p, extraAudiences...)
 		} else {
-			err = s.verifyPrivateKeyJWT(ctx, c, p)
+			err = s.verifyPrivateKeyJWT(ctx, c, p, extraAudiences...)
 		}
 		if err != nil {
 			return oauth.Client{}, wrapAuthErr(err, false)

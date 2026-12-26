@@ -222,6 +222,82 @@ func TestHTTPClientSecretJWTRejectsBasicHeader(t *testing.T) {
 	}
 }
 
+// RFC 9126 §2: client_secret_jwt assertions targeting the PAR endpoint are
+// accepted at /oauth/par only; token-lifecycle endpoints keep the narrower
+// issuer/token-endpoint audience rule.
+func TestHTTPClientSecretJWTPARAudienceIsolation(t *testing.T) {
+	e := newTokenEnv(t)
+	ctx := context.Background()
+	if err := e.store.Clients().Create(ctx, oauth.Client{
+		ID: "csjwt-par", AuthMethod: oauth.MethodClientSecretJWT,
+		ClientSecretJWT: csjwtSecret,
+		GrantTypes:      []string{"authorization_code", "client_credentials"},
+		RedirectURIs:    []string{callback}, Scopes: []string{"read"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	assertion := func(aud string) string {
+		seq++
+		claims := csjwtClaims(e.clock.Now())
+		claims["iss"] = "csjwt-par"
+		claims["sub"] = "csjwt-par"
+		claims["aud"] = aud
+		claims["jti"] = fmt.Sprintf("csjwt-par-aud-%d", seq)
+		return signCompact(t, string(jose.HS256), []byte(csjwtSecret), claims)
+	}
+	postForm := func(path string, v url.Values) (int, map[string]any) {
+		rec := e.postForm(path, v.Encode())
+		return rec.Code, jsonBody(t, rec)
+	}
+	postStatus := func(path string, v url.Values) int {
+		rec := e.postForm(path, v.Encode())
+		return rec.Code
+	}
+	authForm := func(aud string) url.Values {
+		return url.Values{
+			"client_id":             {"csjwt-par"},
+			"client_assertion_type": {assertionTypeJWT},
+			"client_assertion":      {assertion(aud)},
+		}
+	}
+	parForm := func(aud string) url.Values {
+		v := authForm(aud)
+		v.Set("response_type", "code")
+		v.Set("redirect_uri", callback)
+		v.Set("scope", "read")
+		v.Set("state", "csjwt-par-aud")
+		v.Set("code_challenge", challenge)
+		v.Set("code_challenge_method", "S256")
+		return v
+	}
+	if status, body := postForm("/oauth/par", parForm(issuer+"/oauth/par")); status != http.StatusCreated {
+		t.Fatalf("PAR with PAR aud = %d %v, want 201", status, body)
+	}
+	if status, body := postForm("/oauth/par", parForm("")); status != http.StatusUnauthorized || body["error"] != "invalid_client" {
+		t.Fatalf("PAR with empty aud = %d %v, want 401 invalid_client", status, body)
+	}
+	for _, path := range []string{"/oauth/token", "/oauth/introspect", "/oauth/revoke"} {
+		v := authForm(issuer + "/oauth/par")
+		if path == "/oauth/token" {
+			v.Set("grant_type", "client_credentials")
+			v.Set("scope", "read")
+		} else {
+			v.Set("token", "opaque-token-for-auth-check")
+		}
+		if status, body := postForm(path, v); status != http.StatusUnauthorized || body["error"] != "invalid_client" {
+			t.Fatalf("%s with PAR aud = %d %v, want 401 invalid_client", path, status, body)
+		}
+	}
+	for _, path := range []string{"/oauth/introspect", "/oauth/revoke"} {
+		v := authForm(issuer + "/oauth/token")
+		v.Set("token", "opaque-token-for-auth-check")
+		if status := postStatus(path, v); status != http.StatusOK {
+			t.Fatalf("%s with token aud = %d, want 200", path, status)
+		}
+	}
+}
+
 func TestHTTPClientSecretJWTDiscovery(t *testing.T) {
 	e := newTokenEnv(t)
 	methods := map[any]bool{}

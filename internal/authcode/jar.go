@@ -23,9 +23,10 @@ import (
 //     JWKS (jwks or jwks_uri), with the same algorithms as private_key_jwt.
 //     The reference's HS256-with-client-secret path is not mirrored: this
 //     port stores only secret hashes, so there is no key to verify with.
-//   - alg=none is accepted, as in the reference, only from a public client
-//     and only when neither the client nor the server requires signed request
-//     objects (RFC 9101 §10.5); otherwise it is invalid_request_object.
+//   - alg=none is never accepted, for any client (RFC 9101 §10.5): an
+//     unsecured request object carries no verifiable signature, and the
+//     redirect URI inside it cannot be trusted. A signed object is required
+//     whenever the server or the client is configured to demand one.
 //   - Only the request object's parameters are used (RFC 9101 §6.3); the
 //     reference merges in query parameters as fallbacks.
 //   - Verification failures are invalid_request_object (RFC 9101 §6.2), not
@@ -53,6 +54,23 @@ func (s *Service) RequireSignedRequestObject() bool { return s.requireSigned }
 
 func (s *Service) signedObjectRequired(c oauth.Client) bool {
 	return s.requireSigned || c.RequireSignedRequestObject
+}
+
+// requestObjectAudienceAccepted matches the object's aud against the issuer
+// or the authorization endpoint. Candidates are never empty: an empty aud
+// claim must not authenticate a request object, and a service without an
+// issuer cannot validate one.
+func (s *Service) requestObjectAudienceAccepted(claims map[string]any) bool {
+	if s.issuer == "" {
+		return false
+	}
+	if jwtassert.HasAudience(claims, s.issuer) {
+		return true
+	}
+	if endpoint := s.authorizationEndpoint(); endpoint != "" && jwtassert.HasAudience(claims, endpoint) {
+		return true
+	}
+	return false
 }
 
 // RequestObjectParams resolves an authorization request carrying a request
@@ -89,48 +107,33 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 		return oauth.Params{}, bad("request object header is malformed")
 	}
 
-	now := s.clock.Now()
-	var claims map[string]any
 	if strings.EqualFold(header.Alg, "none") {
-		if s.signedObjectRequired(c) {
-			return oauth.Params{}, bad("request object must be signed")
-		}
-		if !c.Public {
-			return oauth.Params{}, bad("a confidential client must sign its request object")
-		}
-		// RFC 7515 §6 / RFC 7518 §3.6: an unsecured JWS has an empty signature.
-		if header.Alg != "none" || parts[2] != "" {
-			return oauth.Params{}, bad("unsigned request object is malformed")
-		}
-		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil || json.Unmarshal(raw, &claims) != nil || claims == nil {
-			return oauth.Params{}, bad("request object payload is malformed")
-		}
-	} else {
-		source, err := s.clientSource(ctx, c)
-		if err != nil {
-			return oauth.Params{}, bad("client has no registered keys for request object verification")
-		}
-		res, err := jwtassert.VerifySignature(ctx, object, source, assertionAlgorithms, requestObjectTypes...)
-		if err != nil {
-			if oe := oauth.AsError(err); oe.Code == oauth.CodeServerError {
-				return oauth.Params{}, oe
-			}
-			return oauth.Params{}, bad("request object signature verification failed")
-		}
-		claims = res.Claims
-		// RFC 9101 §4: a signed object names its issuer (the client) and its
-		// audience (this server); exp bounds its use.
-		if iss, _ := jwtassert.StringClaim(claims, "iss"); iss != c.ID {
-			return oauth.Params{}, bad("request object iss must be the client_id")
-		}
-		if s.issuer == "" || !jwtassert.HasAudience(claims, s.issuer) && !jwtassert.HasAudience(claims, s.authorizationEndpoint()) {
-			return oauth.Params{}, bad("request object audience is not this server")
-		}
-		if _, ok := jwtassert.NumberClaim(claims, "exp"); !ok {
-			return oauth.Params{}, bad("request object exp is required")
-		}
+		return oauth.Params{}, bad("unsigned (alg=none) request objects are not allowed")
 	}
+	source, err := s.clientSource(ctx, c)
+	if err != nil {
+		return oauth.Params{}, bad("client has no registered keys for request object verification")
+	}
+	res, err := jwtassert.VerifySignature(ctx, object, source, assertionAlgorithms, requestObjectTypes...)
+	if err != nil {
+		if oe := oauth.AsError(err); oe.Code == oauth.CodeServerError {
+			return oauth.Params{}, oe
+		}
+		return oauth.Params{}, bad("request object signature verification failed")
+	}
+	claims := res.Claims
+	// RFC 9101 §4: a signed object names its issuer (the client) and its
+	// audience (this server); exp bounds its use.
+	if iss, _ := jwtassert.StringClaim(claims, "iss"); iss != c.ID {
+		return oauth.Params{}, bad("request object iss must be the client_id")
+	}
+	if !s.requestObjectAudienceAccepted(claims) {
+		return oauth.Params{}, bad("request object audience is not this server")
+	}
+	if _, ok := jwtassert.NumberClaim(claims, "exp"); !ok {
+		return oauth.Params{}, bad("request object exp is required")
+	}
+	now := s.clock.Now()
 	if err := checkObjectTimes(claims, now); err != nil {
 		return oauth.Params{}, err
 	}

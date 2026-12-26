@@ -349,9 +349,18 @@ func TestAuthorizeUnsignedRequestObjectFromPublicClient(t *testing.T) {
 	c := e.login(t)
 	obj := unsignedJAR(t, map[string]any{"client_id": "client-public", "response_type": "code", "redirect_uri": callback,
 		"code_challenge": challenge, "code_challenge_method": "S256", "state": "u1"})
-	rec := e.get("/oauth/authorize?"+url.Values{"client_id": {"client-public"}, "request": {obj}}.Encode(), cookie(c))
-	if _, rq := codeFrom(t, rec.Header().Get("Location")); rq.Get("state") != "u1" {
-		t.Fatalf("redirect query = %v", rq)
+	q := url.Values{"client_id": {"client-public"}, "request": {obj}}.Encode()
+	rec := e.get("/oauth/authorize?"+q, cookie(c))
+	noRedirect(t, rec.Header().Get("Location"))
+	wantErrBody(t, rec, 400, "invalid_request_object")
+	// PAR refuses the same unsecured object, also non-redirectably.
+	rec = e.post(t, "/oauth/par", url.Values{"client_id": {"client-public"}, "request": {obj}}.Encode())
+	noRedirect(t, rec.Header().Get("Location"))
+	wantErrBody(t, rec, 400, "invalid_request_object")
+	// Plain authorization requests from the public client still work.
+	rec = e.get("/oauth/authorize?"+authQuery("client-public", callback, nil), cookie(c))
+	if _, rq := codeFrom(t, rec.Header().Get("Location")); rq.Get("code") == "" {
+		t.Fatalf("plain public request must still issue a code: %v", rq)
 	}
 }
 

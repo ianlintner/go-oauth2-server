@@ -26,9 +26,11 @@ type PushedResponse struct {
 }
 
 // PushAuthorizationRequest validates and stores a pushed authorization
-// request. The client authenticates as at the token endpoint. The pushed
-// parameters are validated exactly like a front-channel request, so nothing
-// that /oauth/authorize would refuse can be stored.
+// request. The client authenticates as at the token endpoint; at /oauth/par
+// it may additionally target <issuer>/oauth/par as the `aud` of a JWT client
+// assertion (RFC 9126 §2). The pushed parameters are validated exactly like a
+// front-channel request, so nothing that /oauth/authorize would refuse can be
+// stored.
 func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization string, p oauth.Params) (PushedResponse, error) {
 	// RFC 9126 §2.1: request_uri MUST NOT be pushed.
 	if p.Has("request_uri") {
@@ -37,7 +39,7 @@ func (s *Service) PushAuthorizationRequest(ctx context.Context, authorization st
 	if authorization == "" && !p.Has("client_id") {
 		return PushedResponse{}, oauth.InvalidRequest("client_id is required")
 	}
-	client, err := s.authenticateClient(ctx, authorization, p)
+	client, err := s.authenticateClientWithAudiences(ctx, authorization, p, s.parEndpoint())
 	if err != nil {
 		return PushedResponse{}, err
 	}
@@ -159,6 +161,16 @@ func (s *Service) loadPushed(ctx context.Context, clientID, requestURI string) (
 		return bad()
 	}
 	return rec, nil
+}
+
+// parEndpoint is the RFC 9126 §2 endpoint identifier accepted as a JWT
+// client-assertion audience at /oauth/par. It is intentionally not accepted
+// at the token-lifecycle endpoints.
+func (s *Service) parEndpoint() string {
+	if s.issuer == "" {
+		return ""
+	}
+	return strings.TrimRight(s.issuer, "/") + "/oauth/par"
 }
 
 // RedeemPushed atomically spends a pushed request and returns the validated

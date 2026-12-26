@@ -397,6 +397,12 @@ func TestMetadataAdvertisesExtendedEndpoints(t *testing.T) {
 	if m["pushed_authorization_request_endpoint"] != issuer+"/oauth/par" {
 		t.Fatalf("par endpoint = %v", m["pushed_authorization_request_endpoint"])
 	}
+	if m["require_pushed_authorization_requests"] != false {
+		t.Fatalf("require_pushed_authorization_requests = %v", m["require_pushed_authorization_requests"])
+	}
+	if oidc := decode(t, e.get("/.well-known/openid-configuration")); oidc["require_pushed_authorization_requests"] != false {
+		t.Fatalf("oidc require_pushed_authorization_requests = %v", oidc["require_pushed_authorization_requests"])
+	}
 	if m["registration_endpoint"] != issuer+"/connect/register" {
 		t.Fatalf("registration endpoint = %v", m["registration_endpoint"])
 	}

@@ -838,6 +838,7 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		"authorization_response_iss_parameter_supported": true,
 		"response_modes_supported":                       []string{"query", "fragment", "form_post"},
 		"pushed_authorization_request_endpoint":          base + "/oauth/par",
+		"require_pushed_authorization_requests":          false,
 		// RFC 9101 §10.1 / RFC 9126 §5 and RFC 9396 §10.
 		"request_parameter_supported":                 true,
 		"request_uri_parameter_supported":             true,
