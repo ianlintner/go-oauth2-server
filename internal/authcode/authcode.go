@@ -213,7 +213,7 @@ func New(cfg Config) (*Service, error) {
 		maxDelegationDepth: cfg.MaxDelegationDepth,
 		jwksCache:          cfg.JWKSCache,
 		issuer:             cfg.Issuer,
-		tokenEndpoint:      cfg.TokenEndpoint,
+		tokenEndpoint:      advertisedTokenEndpoint(cfg.Issuer, cfg.TokenEndpoint),
 		rarTypes:           supportedRARTypes(cfg.AuthorizationDetailsTypes),
 		requireSigned:      cfg.RequireSignedRequestObject,
 		conformanceMode:    cfg.ConformanceMode,
@@ -1196,6 +1196,20 @@ func (s *Service) authenticateClientWithAudiences(ctx context.Context, authoriza
 // exactly one method, and enforces the method the client registered.
 func (s *Service) authenticateClient(ctx context.Context, authorization string, p oauth.Params) (oauth.Client, error) {
 	return s.authenticateClientWithAudiences(ctx, authorization, p)
+}
+
+// TokenEndpoint is the token endpoint identifier advertised in metadata and
+// accepted as a JWT client-assertion audience; it is derived from the issuer
+// with any trailing slash trimmed so discovery and verification agree.
+func (s *Service) TokenEndpoint() string { return s.tokenEndpoint }
+
+// advertisedTokenEndpoint derives the token endpoint (RFC 8414 §3) from the
+// issuer, keeping a caller-supplied value when no issuer is configured.
+func advertisedTokenEndpoint(issuer, configured string) string {
+	if issuer == "" {
+		return configured
+	}
+	return strings.TrimRight(issuer, "/") + "/oauth/token"
 }
 
 // presentedClientID returns the client id the caller presented, if any,

@@ -324,17 +324,17 @@ func TestJARMissingAuthorizationParameters(t *testing.T) {
 func TestJARUnsignedObjectFromPublicClient(t *testing.T) {
 	e := newJAREnv(t, nil)
 	for _, alg := range []string{"none", "NONE", "NoNe"} {
-		for _, sig := range []string{"", ".sig"} {
+		for _, sig := range []string{"", "sig"} {
 			head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"` + alg + `","typ":"JWT"}`))
 			payload := base64.RawURLEncoding.EncodeToString([]byte(`{"client_id":"client-public","state":"u1"}`))
-			_, err := e.svc.RequestObjectParams(context.Background(), params(t,
-				"client_id", "client-public", "request", head+"."+payload+"."+sig))
-			wantCode(t, err, oauth.CodeInvalidRequestObject)
+			_, err := e.svc.RequestObjectParams(context.Background(), params(t, "client_id", "client-public", "request", head+"."+payload+"."+sig))
+			oe := wantCode(t, err, oauth.CodeInvalidRequestObject)
+			if oe == nil || oe.Description != "unsigned (alg=none) request objects are not allowed" {
+				t.Fatalf("alg %q sig %q: %v", alg, sig, oe)
+			}
 		}
 	}
-	// Plain, non-JAR requests remain valid for this public client.
-	plain := params(t, "response_type", "code", "client_id", "client-public", "redirect_uri", callback,
-		"code_challenge", challenge, "code_challenge_method", "S256")
+	plain := params(t, "response_type", "code", "client_id", "client-public", "redirect_uri", callback, "code_challenge", challenge, "code_challenge_method", "S256")
 	c, uri, err := e.svc.ResolveClient(context.Background(), plain)
 	if err != nil {
 		t.Fatal(err)

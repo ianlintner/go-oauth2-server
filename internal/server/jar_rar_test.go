@@ -359,6 +359,9 @@ func TestAuthorizeUnsignedRequestObjectFromPublicClient(t *testing.T) {
 	wantErrBody(t, rec, 400, "invalid_request_object")
 	// Plain authorization requests from the public client still work.
 	rec = e.get("/oauth/authorize?"+authQuery("client-public", callback, nil), cookie(c))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("plain public request status = %d, want 302", rec.Code)
+	}
 	if _, rq := codeFrom(t, rec.Header().Get("Location")); rq.Get("code") == "" {
 		t.Fatalf("plain public request must still issue a code: %v", rq)
 	}

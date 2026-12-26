@@ -16,6 +16,8 @@ import (
 	"github.com/ianlintner/go-oauth2-server/internal/authcode"
 	"github.com/ianlintner/go-oauth2-server/internal/oauth"
 	"github.com/ianlintner/go-oauth2-server/internal/secret"
+	"github.com/ianlintner/go-oauth2-server/internal/server"
+	"github.com/ianlintner/go-oauth2-server/internal/session"
 )
 
 // HTTP-level coverage for RFC 7523 §2.1 (JWT-bearer authorization grant) and
@@ -323,6 +325,48 @@ func TestHTTPPrivateKeyJWTPARAudienceIsolation(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("%s with token aud = %d, want 200", path, status)
 		}
+	}
+}
+
+// RFC 8414 §3 / RFC 9126 §2: an issuer configured with a trailing slash must
+// still produce single-slash advertised endpoints, and those endpoints (not a
+// doubled-slash URL) must be the audiences JWT client authentication accepts.
+func TestHTTPTrailingSlashIssuerAudiences(t *testing.T) {
+	const slashIssuer = issuer + "/"
+	e := newTokenEnv(t)
+	svc, err := authcode.New(authcode.Config{Store: e.store, Clock: e.clock, Random: oauth.CryptoRandom{}, Tokens: e.tokens, Issuer: slashIssuer})
+	sess, sessErr := session.New([]byte("0123456789abcdef0123456789abcdef"), e.clock, true, e.store.Sessions())
+	if err != nil || sessErr != nil {
+		t.Fatalf("build slash-issuer env: %v / %v", err, sessErr)
+	}
+	e.h = server.New(server.Deps{Service: svc, Sessions: sess, Issuer: slashIssuer, Conformance: true, Tokens: e.tokens})
+	keys := newJWTCaller(t)
+	if err := e.store.Clients().Create(context.Background(), oauth.Client{ID: "jwt-par", AuthMethod: oauth.MethodPrivateKeyJWT,
+		JWKS: keys.jwksJSON, GrantTypes: []string{"authorization_code", "client_credentials"}, RedirectURIs: []string{callback}, Scopes: []string{"read"}}); err != nil {
+		t.Fatal(err)
+	}
+	meta := jsonBody(t, e.get("/.well-known/oauth-authorization-server"))
+	if meta["token_endpoint"] != issuer+"/oauth/token" || meta["pushed_authorization_request_endpoint"] != issuer+"/oauth/par" {
+		t.Fatalf("endpoints = %v / %v", meta["token_endpoint"], meta["pushed_authorization_request_endpoint"])
+	}
+	now := e.clock.Now()
+	var seq int
+	parForm := func(aud string) string {
+		seq++
+		return url.Values{"client_id": {"jwt-par"}, "client_assertion_type": {assertionTypeJWT},
+			"client_assertion": {keys.assertion(t, "jwt-par", "jwt-par", aud, fmt.Sprintf("slash-%d", seq), now)},
+			"response_type":    {"code"}, "redirect_uri": {callback}, "scope": {"read"}, "state": {"slash"},
+			"code_challenge": {challenge}, "code_challenge_method": {"S256"}}.Encode()
+	}
+	for _, aud := range []string{slashIssuer, issuer + "/oauth/token", issuer + "/oauth/par"} {
+		if rec := e.postForm("/oauth/par", parForm(aud)); rec.Code != http.StatusCreated {
+			t.Fatalf("PAR aud %q = %d %s, want 201", aud, rec.Code, rec.Body.String())
+		}
+	}
+	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {"jwt-par"}, "client_assertion_type": {assertionTypeJWT},
+		"client_assertion": {keys.assertion(t, "jwt-par", "jwt-par", issuer+"/oauth/token", "slash-token", now)}}
+	if rec := e.postForm("/oauth/token", form.Encode()); rec.Code != http.StatusOK {
+		t.Fatalf("/oauth/token aud = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 }
 
