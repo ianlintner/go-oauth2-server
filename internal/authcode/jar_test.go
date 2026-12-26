@@ -320,20 +320,17 @@ func TestJARMissingAuthorizationParameters(t *testing.T) {
 	}
 }
 
-// RFC 9101 §10.5: an unsecured (alg=none) request object is never accepted,
-// from any client, even when signed objects are not generally required.
+// RFC 9101 §10.5: alg=none is never accepted, from any client.
 func TestJARUnsignedObjectFromPublicClient(t *testing.T) {
 	e := newJAREnv(t, nil)
 	for _, alg := range []string{"none", "NONE", "NoNe"} {
-		t.Run(alg, func(t *testing.T) {
+		for _, sig := range []string{"", ".sig"} {
 			head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"` + alg + `","typ":"JWT"}`))
 			payload := base64.RawURLEncoding.EncodeToString([]byte(`{"client_id":"client-public","state":"u1"}`))
-			// A non-empty third segment is also refused (case-insensitive alg).
-			for _, object := range []string{head + "." + payload + ".", head + "." + payload + ".sig"} {
-				_, err := e.svc.RequestObjectParams(context.Background(), params(t, "client_id", "client-public", "request", object))
-				wantCode(t, err, oauth.CodeInvalidRequestObject)
-			}
-		})
+			_, err := e.svc.RequestObjectParams(context.Background(), params(t,
+				"client_id", "client-public", "request", head+"."+payload+"."+sig))
+			wantCode(t, err, oauth.CodeInvalidRequestObject)
+		}
 	}
 	// Plain, non-JAR requests remain valid for this public client.
 	plain := params(t, "response_type", "code", "client_id", "client-public", "redirect_uri", callback,
@@ -344,6 +341,25 @@ func TestJARUnsignedObjectFromPublicClient(t *testing.T) {
 	}
 	if _, err := e.svc.ValidateRequest(c, uri, plain); err != nil {
 		t.Fatalf("plain public request must still work: %v", err)
+	}
+}
+
+// alg=none is rejected before any key lookup, even for a keyless client.
+func TestJARUnsignedObjectRejectedBeforeKeyLookup(t *testing.T) {
+	e := newJAREnv(t, nil)
+	ctx := context.Background()
+	const id = "client-public-nojwks"
+	client := oauth.Client{ID: id, Public: true, AuthMethod: "none", RedirectURIs: []string{callback},
+		Scopes: []string{"read"}, GrantTypes: []string{"authorization_code"}}
+	if err := e.store.Clients().Create(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"` + id + `","aud":"https://as.example"}`))
+	_, err := e.svc.RequestObjectParams(ctx, params(t, "client_id", id, "request", head+"."+payload+"."))
+	oe := wantCode(t, err, oauth.CodeInvalidRequestObject)
+	if oe == nil || oe.Description != "unsigned (alg=none) request objects are not allowed" {
+		t.Fatalf("description = %v, want the alg=none rejection (not a missing-key error)", oe)
 	}
 }
 

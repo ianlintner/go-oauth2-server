@@ -56,6 +56,23 @@ func (s *Service) signedObjectRequired(c oauth.Client) bool {
 	return s.requireSigned || c.RequireSignedRequestObject
 }
 
+// requestObjectAudienceAccepted matches the object's aud against the issuer
+// or the authorization endpoint. Candidates are never empty: an empty aud
+// claim must not authenticate a request object, and a service without an
+// issuer cannot validate one.
+func (s *Service) requestObjectAudienceAccepted(claims map[string]any) bool {
+	if s.issuer == "" {
+		return false
+	}
+	if jwtassert.HasAudience(claims, s.issuer) {
+		return true
+	}
+	if endpoint := s.authorizationEndpoint(); endpoint != "" && jwtassert.HasAudience(claims, endpoint) {
+		return true
+	}
+	return false
+}
+
 // RequestObjectParams resolves an authorization request carrying a request
 // object by value (?client_id=..&request=..). It returns the parameters the
 // request must be processed with: exactly the object's claims, plus the
@@ -110,7 +127,7 @@ func (s *Service) verifyRequestObject(ctx context.Context, c oauth.Client, objec
 	if iss, _ := jwtassert.StringClaim(claims, "iss"); iss != c.ID {
 		return oauth.Params{}, bad("request object iss must be the client_id")
 	}
-	if s.issuer == "" || !jwtassert.HasAudience(claims, s.issuer) && !jwtassert.HasAudience(claims, s.authorizationEndpoint()) {
+	if !s.requestObjectAudienceAccepted(claims) {
 		return oauth.Params{}, bad("request object audience is not this server")
 	}
 	if _, ok := jwtassert.NumberClaim(claims, "exp"); !ok {
