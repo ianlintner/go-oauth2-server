@@ -320,24 +320,31 @@ func TestJARMissingAuthorizationParameters(t *testing.T) {
 	}
 }
 
+// RFC 9101 §10.5: an unsecured (alg=none) request object is never accepted,
+// from any client, even when signed objects are not generally required.
 func TestJARUnsignedObjectFromPublicClient(t *testing.T) {
 	e := newJAREnv(t, nil)
-	req, err := e.resolve(t, "client-public", unsignedObject(t, map[string]any{
-		"client_id": "client-public", "response_type": "code", "redirect_uri": callback,
-		"code_challenge": challenge, "code_challenge_method": "S256", "state": "u1",
-	}))
-	if err != nil || req.Client.ID != "client-public" || req.State != "u1" {
-		t.Fatalf("unsigned public request = %+v, err = %v", req, err)
+	for _, alg := range []string{"none", "NONE", "NoNe"} {
+		t.Run(alg, func(t *testing.T) {
+			head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"` + alg + `","typ":"JWT"}`))
+			payload := base64.RawURLEncoding.EncodeToString([]byte(`{"client_id":"client-public","state":"u1"}`))
+			// A non-empty third segment is also refused (case-insensitive alg).
+			for _, object := range []string{head + "." + payload + ".", head + "." + payload + ".sig"} {
+				_, err := e.svc.RequestObjectParams(context.Background(), params(t, "client_id", "client-public", "request", object))
+				wantCode(t, err, oauth.CodeInvalidRequestObject)
+			}
+		})
 	}
-	// An unsecured JWS must carry an empty signature and the exact alg.
-	bad := unsignedObject(t, e.jarClaims("client-public")) + "sig"
-	_, err = e.svc.RequestObjectParams(context.Background(), params(t, "client_id", "client-public", "request", bad))
-	wantCode(t, err, oauth.CodeInvalidRequestObject)
-	// iss, when present, must still name the client.
-	c := e.jarClaims("client-public")
-	c["iss"] = "client-a"
-	_, err = e.svc.RequestObjectParams(context.Background(), params(t, "client_id", "client-public", "request", unsignedObject(t, c)))
-	wantCode(t, err, oauth.CodeInvalidRequestObject)
+	// Plain, non-JAR requests remain valid for this public client.
+	plain := params(t, "response_type", "code", "client_id", "client-public", "redirect_uri", callback,
+		"code_challenge", challenge, "code_challenge_method", "S256")
+	c, uri, err := e.svc.ResolveClient(context.Background(), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ValidateRequest(c, uri, plain); err != nil {
+		t.Fatalf("plain public request must still work: %v", err)
+	}
 }
 
 // RFC 9101 §10.5: when signed objects are required (server-wide or per

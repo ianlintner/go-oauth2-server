@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -240,6 +241,88 @@ func TestHTTPJWTBearerRejectsUnlistedClient(t *testing.T) {
 func TestJWTBearerGrantIsDispatchable(t *testing.T) {
 	if authcode.GrantJWTBearer != grantJWTBearer {
 		t.Fatalf("grant constant %q != %q", authcode.GrantJWTBearer, grantJWTBearer)
+	}
+}
+
+// RFC 9126 §2: at /oauth/par a private_key_jwt client assertion may target
+// the issuer, the token endpoint, or the PAR endpoint. That extra audience is
+// strictly local to PAR; token-lifecycle endpoints keep rejecting it.
+func TestHTTPPrivateKeyJWTPARAudienceIsolation(t *testing.T) {
+	e, keys := newJWTEnv(t)
+	now := e.clock.Now()
+	ctx := context.Background()
+	if err := e.store.Clients().Create(ctx, oauth.Client{
+		ID: "jwt-par", AuthMethod: oauth.MethodPrivateKeyJWT, JWKS: keys.jwksJSON,
+		GrantTypes:   []string{"authorization_code", "client_credentials"},
+		RedirectURIs: []string{callback}, Scopes: []string{"read"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	assertion := func(aud string) string {
+		seq++
+		return keys.assertion(t, "jwt-par", "jwt-par", aud, fmt.Sprintf("par-aud-%d", seq), now)
+	}
+	parFormFor := func(aud string) string {
+		v := url.Values{
+			"client_id":             {"jwt-par"},
+			"client_assertion_type": {assertionTypeJWT},
+			"client_assertion":      {assertion(aud)},
+			"response_type":         {"code"}, "redirect_uri": {callback},
+			"scope": {"read"}, "state": {"par-aud"},
+			"code_challenge": {challenge}, "code_challenge_method": {"S256"},
+		}
+		return v.Encode()
+	}
+	postForm := func(path, form string) (int, map[string]any) {
+		rec := e.postForm(path, form)
+		return rec.Code, jsonBody(t, rec)
+	}
+	postStatus := func(path, form string) int {
+		rec := e.postForm(path, form)
+		return rec.Code
+	}
+	for _, aud := range []string{issuer, issuer + "/oauth/token", issuer + "/oauth/par"} {
+		status, body := postForm("/oauth/par", parFormFor(aud))
+		if status != http.StatusCreated {
+			t.Fatalf("PAR with aud %q = %d %v", aud, status, body)
+		}
+	}
+	for _, aud := range []string{"https://wrong.example", ""} {
+		status, body := postForm("/oauth/par", parFormFor(aud))
+		if status != http.StatusUnauthorized || body["error"] != "invalid_client" {
+			t.Fatalf("PAR with aud %q = %d %v, want 401 invalid_client", aud, status, body)
+		}
+	}
+	for _, path := range []string{"/oauth/token", "/oauth/introspect", "/oauth/revoke"} {
+		v := url.Values{
+			"client_id":             {"jwt-par"},
+			"client_assertion_type": {assertionTypeJWT},
+			"client_assertion":      {assertion(issuer + "/oauth/par")},
+		}
+		if path == "/oauth/token" {
+			v.Set("grant_type", "client_credentials")
+			v.Set("scope", "read")
+		} else {
+			v.Set("token", "opaque-token-for-auth-check")
+		}
+		status, body := postForm(path, v.Encode())
+		if status != http.StatusUnauthorized || body["error"] != "invalid_client" {
+			t.Fatalf("%s with PAR aud = %d %v, want 401 invalid_client", path, status, body)
+		}
+	}
+	// Positive controls on the lifecycle endpoints: the token audience works.
+	for _, path := range []string{"/oauth/introspect", "/oauth/revoke"} {
+		v := url.Values{
+			"client_id":             {"jwt-par"},
+			"client_assertion_type": {assertionTypeJWT},
+			"client_assertion":      {assertion(issuer + "/oauth/token")},
+			"token":                 {"opaque-token-for-auth-check"},
+		}
+		status := postStatus(path, v.Encode())
+		if status != http.StatusOK {
+			t.Fatalf("%s with token aud = %d, want 200", path, status)
+		}
 	}
 }
 
