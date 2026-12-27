@@ -363,8 +363,8 @@ func TestTokenExchangeRequiresTheBoundCertificate(t *testing.T) {
 	// A different (valid, matching-DN) certificate presents the stolen token.
 	other := m.clientCert(t, goodName())
 	resp, body = m.post(t, "/oauth/token", form, &other)
-	if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_grant" {
-		t.Fatalf("exchange with another cert: %d %v, want 400 invalid_grant", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusBadRequest || body["error"] != "invalid_request" {
+		t.Fatalf("exchange with another cert: %d %v, want 400 invalid_request", resp.StatusCode, body)
 	}
 }
 

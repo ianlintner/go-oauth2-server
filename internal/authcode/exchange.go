@@ -31,6 +31,10 @@ func supportedTokenType(t string) bool {
 	return t == TokenTypeAccessToken || t == TokenTypeJWT
 }
 
+// RFC 8693 §2.2.2 requires 400 invalid_request for an invalid request or an
+// invalid, expired, revoked or policy-unacceptable subject/actor token, so
+// token-exchange rejections below use InvalidRequest (not InvalidGrant).
+//
 // tokenExchange handles grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 // (RFC 8693). A subject_token (and optional actor_token) are validated and
 // reduced to a new access token that is only ever narrowed — never widened —
@@ -101,7 +105,7 @@ func (s *Service) tokenExchange(ctx context.Context, client oauth.Client, p oaut
 			return TokenResponse{}, err
 		}
 		if a.ClientID != client.ID {
-			return TokenResponse{}, oauth.InvalidGrant("actor token was not issued to this client")
+			return TokenResponse{}, oauth.InvalidRequest("actor token was not issued to this client")
 		}
 		actor = &a
 	}
@@ -122,7 +126,7 @@ func (s *Service) tokenExchange(ctx context.Context, client oauth.Client, p oaut
 	if actor != nil {
 		existing, ok := token.ActDepth(subject.Act)
 		if !ok {
-			return TokenResponse{}, oauth.InvalidGrant("subject_token carries a malformed act claim")
+			return TokenResponse{}, oauth.InvalidRequest("subject_token carries a malformed act claim")
 		}
 		if existing+1 > s.maxDelegationDepth {
 			return TokenResponse{}, oauth.InvalidRequest("delegation chain exceeds the maximum depth")
@@ -189,17 +193,17 @@ func (s *Service) tokenExchange(ctx context.Context, client oauth.Client, p oaut
 func (s *Service) resolveExchangeToken(ctx context.Context, which, raw string) (token.VerifiedToken, error) {
 	t, err := s.tokens.VerifyAccessToken(ctx, raw)
 	if err != nil {
-		return token.VerifiedToken{}, oauth.InvalidGrant(which + "_token is invalid, expired or revoked")
+		return token.VerifiedToken{}, oauth.InvalidRequest(which + "_token is invalid, expired or revoked")
 	}
 	if t.JKT != "" && subtle.ConstantTimeCompare([]byte(t.JKT), []byte(oauth.DPoPKey(ctx))) != 1 {
-		return token.VerifiedToken{}, oauth.InvalidGrant(which + "_token is sender-constrained; a matching DPoP proof is required")
+		return token.VerifiedToken{}, oauth.InvalidRequest(which + "_token is sender-constrained; a matching DPoP proof is required")
 	}
 	if t.X5tS256 != "" {
 		// RFC 8705 §3: a certificate-bound token is honored only with the
 		// certificate it is bound to.
 		cert := oauth.ClientCert(ctx)
 		if cert == nil || subtle.ConstantTimeCompare([]byte(t.X5tS256), []byte(mtls.Thumbprint(cert))) != 1 {
-			return token.VerifiedToken{}, oauth.InvalidGrant(which + "_token is certificate-bound; the matching client certificate is required")
+			return token.VerifiedToken{}, oauth.InvalidRequest(which + "_token is certificate-bound; the matching client certificate is required")
 		}
 	}
 	return t, nil
@@ -211,12 +215,12 @@ func (s *Service) authorizeExchange(ctx context.Context, subject token.VerifiedT
 	issuing, err := s.store.Clients().Get(ctx, subject.ClientID)
 	switch {
 	case errors.Is(err, oauth.ErrNotFound):
-		return oauth.InvalidGrant("subject_token is not bound to a known client")
+		return oauth.InvalidRequest("subject_token is not bound to a known client")
 	case err != nil:
 		return oauth.ServerError(err)
 	}
 	if !issuing.AllowsActor(caller.ID) {
-		return oauth.InvalidGrant("client is not authorized to act for or exchange tokens issued to another client")
+		return oauth.InvalidRequest("client is not authorized to act for or exchange tokens issued to another client")
 	}
 	return nil
 }

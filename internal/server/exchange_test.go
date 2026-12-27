@@ -233,7 +233,7 @@ func TestExchangeAcrossClientsRequiresIssuingClientConsent(t *testing.T) {
 	}
 	// svc-c is not listed: laundering another client's token is refused.
 	code, errBody := e.exchange(t, "svc-c", subj(subject))
-	wantErr(t, code, errBody, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, errBody, http.StatusBadRequest, "invalid_request")
 }
 
 func TestExchangeDelegationRecordsActClaim(t *testing.T) {
@@ -260,7 +260,7 @@ func TestExchangeDelegationRequiresAnAuthorizedActor(t *testing.T) {
 	subject := e.cc(t, "svc-a", "read", "")
 	actor := e.cc(t, "svc-c", "read", "")
 	code, body := e.exchange(t, "svc-c", with(subj(subject), "actor_token", actor, "actor_token_type", ttAccess))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 }
 
 func TestExchangeActorTokenMustBelongToTheCaller(t *testing.T) {
@@ -268,7 +268,7 @@ func TestExchangeActorTokenMustBelongToTheCaller(t *testing.T) {
 	subject := e.cc(t, "svc-a", "read", "")
 	other := e.cc(t, "svc-a", "read", "") // an actor token issued to a different client
 	code, body := e.exchange(t, "svc-b", with(subj(subject), "actor_token", other, "actor_token_type", ttAccess))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 }
 
 func TestExchangeActorTokenNeedsItsType(t *testing.T) {
@@ -276,6 +276,35 @@ func TestExchangeActorTokenNeedsItsType(t *testing.T) {
 	subject := e.cc(t, "svc-a", "read", "")
 	actor := e.cc(t, "svc-b", "read", "")
 	code, body := e.exchange(t, "svc-b", with(subj(subject), "actor_token", actor))
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+}
+
+// RFC 8693 §2.2.2: an actor_token_type without actor_token, and a malformed,
+// revoked or expired actor_token, are invalid requests rather than invalid grants.
+func TestExchangeActorTokenTypeAloneAndBadActorTokensAreInvalidRequests(t *testing.T) {
+	e := newExchangeEnv(t)
+	subject := e.cc(t, "svc-a", "read", "")
+
+	code, body := e.exchange(t, "svc-b", with(subj(subject), "actor_token_type", ttAccess))
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+
+	code, body = e.exchange(t, "svc-b", with(subj(subject),
+		"actor_token", "garbage", "actor_token_type", ttAccess))
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+
+	revoked := e.cc(t, "svc-b", "read", "")
+	rec := e.postForm("/oauth/revoke", "token="+url.QueryEscape(revoked), basic("svc-b", exSecret))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke actor = %d", rec.Code)
+	}
+	code, body = e.exchange(t, "svc-b", with(subj(subject),
+		"actor_token", revoked, "actor_token_type", ttAccess))
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+
+	expired := e.cc(t, "svc-b", "read", "")
+	e.clock.t = e.clock.t.Add(2 * time.Hour)
+	code, body = e.exchange(t, "svc-b", with(subj(subject),
+		"actor_token", expired, "actor_token_type", ttAccess))
 	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 }
 
@@ -310,7 +339,7 @@ func TestExchangeRejectsBadSubjectTokens(t *testing.T) {
 	code, body = e.exchange(t, "svc-a", with(subj(good), "subject_token_type", ttID))
 	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 	code, body = e.exchange(t, "svc-a", subj("garbage"))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 
 	// Revoked.
 	rec := e.postForm("/oauth/revoke", "token="+url.QueryEscape(good), basic("svc-a", exSecret))
@@ -318,13 +347,13 @@ func TestExchangeRejectsBadSubjectTokens(t *testing.T) {
 		t.Fatalf("revoke = %d", rec.Code)
 	}
 	code, body = e.exchange(t, "svc-a", subj(good))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 
 	// Expired.
 	fresh := e.cc(t, "svc-a", "read", "")
 	e.clock.t = e.clock.t.Add(2 * time.Hour)
 	code, body = e.exchange(t, "svc-a", subj(fresh))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 }
 
 func TestExchangeSubjectJWTTypeAndRequestedTokenType(t *testing.T) {
@@ -387,11 +416,11 @@ func TestExchangeSenderConstrainedSubjectNeedsMatchingProof(t *testing.T) {
 		header("DPoP", k.Proof(t, e.spec("POST", tokenEndpoint))))
 	// Without a proof the bound subject cannot be downgraded to a bearer.
 	code, body := e.exchange(t, "svc-a", subj(subject))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 	// A proof from another key does not match.
 	other := dpoptest.NewKey(t)
 	code, body = e.exchange(t, "svc-a", subj(subject), header("DPoP", other.Proof(t, e.spec("POST", tokenEndpoint))))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_grant")
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 	// The holder of the key may exchange; the result stays bound to it.
 	ok := e.mustExchange(t, "svc-a", subj(subject), header("DPoP", k.Proof(t, e.spec("POST", tokenEndpoint))))
 	if ok["token_type"] != "DPoP" {
