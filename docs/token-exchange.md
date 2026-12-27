@@ -10,7 +10,7 @@ Advertised in discovery whenever the token service is wired.
   `urn:ietf:params:oauth:token-type:access_token` or `:jwt`.
 - Only this server's own live, unrevoked access tokens are accepted. Refresh
   tokens, ID tokens and foreign assertions are refused (`invalid_request` for an
-  unsupported type, `invalid_grant` for an invalid/expired/revoked token).
+  unsupported type, `invalid_request` for an invalid/expired/revoked token (RFC 8693 §2.2.2)).
 - `requested_token_type` (default access_token; id_token and refresh_token
   are refused with `invalid_request`), `scope`, `resource`, `audience`.
   `authorization_details` is refused.
@@ -24,7 +24,7 @@ Advertised in discovery whenever the token service is wired.
 - Cross-client exchange or delegation (an `actor_token`, or a subject token
   issued to another client) requires the **issuing** client to list the caller in
   `Client.AllowedActors` (`allowed_actors` column, seed key `allowed_actors`);
-  otherwise `invalid_grant`. The actor token must have been issued to the caller.
+  otherwise `invalid_request` (RFC 8693 §2.2.2). The actor token must have been issued to the caller.
 - Delegation is recorded in the `act` claim (`{sub, iss, act?}`), surfaced by
   introspection. Chain depth is capped at 4 (`MaxDelegationDepth`).
 - A DPoP-bound subject/actor token needs a proof from the same key; the new token is bound to the proof presented with the exchange request.
