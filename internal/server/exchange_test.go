@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,8 +280,17 @@ func TestExchangeActorTokenNeedsItsType(t *testing.T) {
 	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
 }
 
-// RFC 8693 §2.2.2: an actor_token_type without actor_token, and a malformed,
-// revoked or expired actor_token, are invalid requests rather than invalid grants.
+func wantActorError(t *testing.T, code int, body map[string]any) {
+	t.Helper()
+	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+	desc, _ := body["error_description"].(string)
+	if !strings.Contains(desc, "actor_token") {
+		t.Fatalf("error_description = %q, want it to name actor_token: %v", desc, body)
+	}
+}
+
+// RFC 8693 §2.2.2: actor_token_type alone, and malformed, revoked or expired
+// actor tokens, are invalid requests; wantActorError names the rejected token.
 func TestExchangeActorTokenTypeAloneAndBadActorTokensAreInvalidRequests(t *testing.T) {
 	e := newExchangeEnv(t)
 	subject := e.cc(t, "svc-a", "read", "")
@@ -290,7 +300,7 @@ func TestExchangeActorTokenTypeAloneAndBadActorTokensAreInvalidRequests(t *testi
 
 	code, body = e.exchange(t, "svc-b", with(subj(subject),
 		"actor_token", "garbage", "actor_token_type", ttAccess))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+	wantActorError(t, code, body)
 
 	revoked := e.cc(t, "svc-b", "read", "")
 	rec := e.postForm("/oauth/revoke", "token="+url.QueryEscape(revoked), basic("svc-b", exSecret))
@@ -299,13 +309,14 @@ func TestExchangeActorTokenTypeAloneAndBadActorTokensAreInvalidRequests(t *testi
 	}
 	code, body = e.exchange(t, "svc-b", with(subj(subject),
 		"actor_token", revoked, "actor_token_type", ttAccess))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+	wantActorError(t, code, body)
 
-	expired := e.cc(t, "svc-b", "read", "")
+	expired := e.cc(t, "svc-b", "read", "") // minted before the clock advance
 	e.clock.t = e.clock.t.Add(2 * time.Hour)
-	code, body = e.exchange(t, "svc-b", with(subj(subject),
+	freshSubject := e.cc(t, "svc-a", "read", "") // subject is resolved first
+	code, body = e.exchange(t, "svc-b", with(subj(freshSubject),
 		"actor_token", expired, "actor_token_type", ttAccess))
-	wantErr(t, code, body, http.StatusBadRequest, "invalid_request")
+	wantActorError(t, code, body)
 }
 
 func TestExchangeChainsActorsAndEnforcesMaxDepth(t *testing.T) {
