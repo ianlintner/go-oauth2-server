@@ -821,10 +821,17 @@ func (h *oauthHandlers) openidConfiguration(w http.ResponseWriter, _ *http.Reque
 
 func (h *oauthHandlers) metadataDoc() map[string]any {
 	base := strings.TrimRight(h.issuer, "/")
+	tokenEndpoint := base + "/oauth/token"
+	if h.svc != nil {
+		// Advertise exactly the audience the service accepts (trailing-slash safe).
+		if ep := h.svc.TokenEndpoint(); ep != "" {
+			tokenEndpoint = ep
+		}
+	}
 	doc := map[string]any{
 		"issuer":                                         h.issuer,
 		"authorization_endpoint":                         base + "/oauth/authorize",
-		"token_endpoint":                                 base + "/oauth/token",
+		"token_endpoint":                                 tokenEndpoint,
 		"userinfo_endpoint":                              base + "/oauth/userinfo",
 		"introspection_endpoint":                         base + "/oauth/introspect",
 		"revocation_endpoint":                            base + "/oauth/revoke",
@@ -838,6 +845,7 @@ func (h *oauthHandlers) metadataDoc() map[string]any {
 		"authorization_response_iss_parameter_supported": true,
 		"response_modes_supported":                       []string{"query", "fragment", "form_post"},
 		"pushed_authorization_request_endpoint":          base + "/oauth/par",
+		"require_pushed_authorization_requests":          false,
 		// RFC 9101 §10.1 / RFC 9126 §5 and RFC 9396 §10.
 		"request_parameter_supported":                 true,
 		"request_uri_parameter_supported":             true,

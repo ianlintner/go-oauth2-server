@@ -30,7 +30,7 @@ func (s *Service) clientSource(ctx context.Context, c oauth.Client) (jwtassert.S
 	return nil, oauth.InvalidClient("client has no verification keys", false)
 }
 
-func (s *Service) verifyPrivateKeyJWT(ctx context.Context, c oauth.Client, p oauth.Params) error {
+func (s *Service) verifyPrivateKeyJWT(ctx context.Context, c oauth.Client, p oauth.Params, extraAudiences ...string) error {
 	assertion := p.Get("client_assertion")
 	if got := p.Get("client_assertion_type"); got != clientAssertionTypeJWT || assertion == "" {
 		return invalidClientBody("client assertion is required")
@@ -48,7 +48,7 @@ func (s *Service) verifyPrivateKeyJWT(ctx context.Context, c oauth.Client, p oau
 	if iss != c.ID || sub != c.ID {
 		return invalidClientBody("client assertion iss and sub must be the client_id")
 	}
-	if !jwtassert.HasAudience(res.Claims, s.tokenEndpoint) && !jwtassert.HasAudience(res.Claims, s.issuer) {
+	if !s.acceptedClientAssertionAudience(res.Claims, extraAudiences...) {
 		return invalidClientBody("client assertion audience is not accepted")
 	}
 	jti, _ := jwtassert.StringClaim(res.Claims, "jti")
@@ -58,6 +58,25 @@ func (s *Service) verifyPrivateKeyJWT(ctx context.Context, c oauth.Client, p oau
 		return invalidClientBody("client assertion jti has already been used")
 	}
 	return nil
+}
+
+// acceptedClientAssertionAudience checks the assertion against the issuer,
+// token endpoint and any endpoint-specific extra audience. Empty candidates
+// are skipped: jwtassert.HasAudience matches a literal empty aud claim, which
+// must never authenticate a client.
+func (s *Service) acceptedClientAssertionAudience(claims map[string]any, extra ...string) bool {
+	if s.tokenEndpoint != "" && jwtassert.HasAudience(claims, s.tokenEndpoint) {
+		return true
+	}
+	if s.issuer != "" && jwtassert.HasAudience(claims, s.issuer) {
+		return true
+	}
+	for _, cand := range extra {
+		if cand != "" && jwtassert.HasAudience(claims, cand) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) jwtBearer(ctx context.Context, client oauth.Client, p oauth.Params) (TokenResponse, error) {

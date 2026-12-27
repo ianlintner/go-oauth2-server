@@ -18,7 +18,7 @@ var clientSecretJWTAlgorithms = []jose.SignatureAlgorithm{jose.HS256, jose.HS384
 // client signs an assertion with its registered secret as the HMAC key.
 // Signature and required-claim validation are shared with private_key_jwt;
 // only the key material and allowed algorithms differ.
-func (s *Service) verifyClientSecretJWT(ctx context.Context, c oauth.Client, p oauth.Params) error {
+func (s *Service) verifyClientSecretJWT(ctx context.Context, c oauth.Client, p oauth.Params, extraAudiences ...string) error {
 	typ := p.Get("client_assertion_type")
 	if typ == "" {
 		return invalidClientBody("Missing client_assertion_type")
@@ -42,7 +42,7 @@ func (s *Service) verifyClientSecretJWT(ctx context.Context, c oauth.Client, p o
 	if iss != c.ID || sub != c.ID {
 		return invalidClientBody("JWT iss/sub must equal client_id")
 	}
-	if !jwtassert.HasAudience(res.Claims, s.tokenEndpoint) && !jwtassert.HasAudience(res.Claims, s.issuer) {
+	if !s.acceptedClientAssertionAudience(res.Claims, extraAudiences...) {
 		return invalidClientBody("client assertion audience is not accepted")
 	}
 	jti, _ := jwtassert.StringClaim(res.Claims, "jti")

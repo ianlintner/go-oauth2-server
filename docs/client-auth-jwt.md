@@ -12,11 +12,14 @@ This port supports two RFC 7523 §2.2 client-authentication methods at
 Both use the same assertion pipeline (`internal/jwtassert`): the assertion
 must carry `iss`, `sub`, `aud`, `exp`, `iat` and `jti`; `exp` must be in the
 future, `iat` may not be far in the future, `iss` and `sub` must equal the
-authenticated `client_id`, and `aud` must include either the token endpoint or
-the issuer. A `jti` is single-use and is recorded in the bounded replay store
-under the `client:<client_id>` key. Sending both a client assertion and a
-`client_secret` (or a Basic Authorization header) is rejected as
-`invalid_request` (RFC 6749 §2.3).
+authenticated `client_id`. At `/oauth/token`, `aud` must include either the
+token endpoint or the issuer. Per RFC 9126 §2, `/oauth/par` additionally
+accepts the PAR endpoint (`<issuer>/oauth/par`) as `aud`; that extra audience
+is never accepted at the token, introspection or revocation endpoints. An
+empty `aud` is never accepted. A `jti` is single-use and is recorded in the
+bounded replay store under the `client:<client_id>` key. Sending both a client
+assertion and a `client_secret` (or a Basic Authorization header) is rejected
+as `invalid_request` (RFC 6749 §2.3).
 
 `client_secret_jwt` is deliberately restricted to HMAC algorithms. An
 asymmetric assertion cannot be verified with a shared secret, and `alg: none`
