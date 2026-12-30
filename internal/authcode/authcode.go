@@ -70,11 +70,11 @@ const (
 // DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
 // the Service is not told otherwise. Refresh tokens are rotated on every use,
 // so this bounds one token; DefaultMaxRefreshFamilyAge bounds the family.
-const DefaultRefreshTokenTTL = 30 * 24 * time.Hour
+const DefaultRefreshTokenTTL = token.DefaultRefreshTokenTTL
 
 // DefaultMaxRefreshFamilyAge is the longest a rotation family stays usable,
 // counted from its first token; rotation does not extend it.
-const DefaultMaxRefreshFamilyAge = 90 * 24 * time.Hour
+const DefaultMaxRefreshFamilyAge = token.DefaultMaxRefreshFamilyAge
 
 // ErrInvalidCredentials is returned for every failed resource-owner login:
 // unknown user, wrong password and empty input are indistinguishable.
@@ -240,10 +240,18 @@ func New(cfg Config) (*Service, error) {
 		s.tokenTTL = DefaultAccessTokenTTL
 	}
 	if s.maxFamilyAge <= 0 {
-		s.maxFamilyAge = DefaultMaxRefreshFamilyAge
+		if cfg.Tokens != nil {
+			s.maxFamilyAge = cfg.Tokens.RefreshPolicy().MaxFamilyAge
+		} else {
+			s.maxFamilyAge = DefaultMaxRefreshFamilyAge
+		}
 	}
 	if s.refreshTTL <= 0 {
-		s.refreshTTL = DefaultRefreshTokenTTL
+		if cfg.Tokens != nil {
+			s.refreshTTL = cfg.Tokens.RefreshPolicy().TTL
+		} else {
+			s.refreshTTL = DefaultRefreshTokenTTL
+		}
 	}
 	junk, err := cfg.Random.Bytes(16)
 	if err != nil {
@@ -899,6 +907,12 @@ func (s *Service) clientCredentials(ctx context.Context, client oauth.Client, p 
 	return s.issueTokens(ctx, client, client.ID, scope, audience, details, false, "", "", "", time.Time{}, false)
 }
 
+// RefreshPolicy returns the effective refresh-token lifetime bounds enforced
+// when issuing and redeeming refresh tokens.
+func (s *Service) RefreshPolicy() token.RefreshPolicy {
+	return token.RefreshPolicy{TTL: s.refreshTTL, MaxFamilyAge: s.maxFamilyAge}
+}
+
 // refreshToken handles grant_type=refresh_token (RFC 6749 §6): authenticates
 // the refresh token against the presented client, enforces client binding and
 // scope narrowing, then rotates it and mints a replacement pair.
@@ -929,12 +943,11 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	// the family is revoked and the client must authorize again. Records
 	// written before the family start was tracked fall back to the token's own
 	// issue time (its expiry minus the token TTL).
-	familyStart := rec.FamilyCreatedAt
-	if familyStart.IsZero() {
-		familyStart = rec.ExpiresAt.Add(-s.refreshTTL)
-	}
-	if !s.clock.Now().Before(familyStart.Add(s.maxFamilyAge)) {
-		if _, err := s.store.RefreshTokens().RevokeFamily(ctx, rec.FamilyID, s.clock.Now()); err != nil {
+	policy := s.RefreshPolicy()
+	now := s.clock.Now()
+	familyStart := policy.FamilyStart(rec)
+	if policy.FamilyExpired(rec, now) {
+		if _, err := s.store.RefreshTokens().RevokeFamily(ctx, rec.FamilyID, now); err != nil {
 			return TokenResponse{}, oauth.ServerError(err)
 		}
 		return TokenResponse{}, oauth.InvalidGrant("refresh token is invalid or expired")
@@ -942,7 +955,7 @@ func (s *Service) refreshToken(ctx context.Context, client oauth.Client, p oauth
 	// The per-token lifetime is checked after the family cap, because issuance
 	// clamps a token's expiry to the cap: checking it first would turn a
 	// rotation at the deadline into a plain expiry that leaves the family live.
-	if !s.clock.Now().Before(rec.ExpiresAt) {
+	if policy.Expired(rec, now) {
 		return TokenResponse{}, oauth.InvalidGrant("refresh token is invalid or expired")
 	}
 

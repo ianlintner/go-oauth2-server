@@ -464,11 +464,21 @@ func testRefreshTokens(t *testing.T, f Factory) {
 		s := newStore(t, f)
 		want := sampleRefresh("r1", "fam-1")
 		mustNoErr(t, s.RefreshTokens().Create(ctx, want), "create")
+		live, err := s.RefreshTokens().GetByHash(ctx, "r1")
+		mustNoErr(t, err, "get live")
+		if live.Consumed {
+			t.Fatal("live token reported Consumed = true")
+		}
 		got, err := s.RefreshTokens().Rotate(ctx, "r1", ref)
 		mustNoErr(t, err, "rotate")
 		if got.TokenHash != want.TokenHash || got.FamilyID != want.FamilyID || got.ClientID != want.ClientID ||
 			got.UserID != want.UserID || got.Scope != want.Scope || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("token mismatch\n got: %+v\nwant: %+v", got, want)
+		}
+		rotated, err := s.RefreshTokens().GetByHash(ctx, "r1")
+		mustNoErr(t, err, "get rotated")
+		if !rotated.Consumed {
+			t.Fatal("rotated token reported Consumed = false")
 		}
 		_, err = s.RefreshTokens().Rotate(ctx, "r1", ref)
 		wantErr(t, err, oauth.ErrAlreadyConsumed, "rotate replay")
@@ -522,23 +532,39 @@ func testRefreshTokens(t *testing.T, f Factory) {
 		mustNoErr(t, s.RefreshTokens().Create(ctx, sampleRefresh("r2", "fam-1")), "create r2")
 		mustNoErr(t, s.RefreshTokens().Create(ctx, sampleRefresh("other", "fam-2")), "create other")
 
+		assertConsumed := func(hash string, want bool, label string) {
+			t.Helper()
+			got, err := s.RefreshTokens().GetByHash(ctx, hash)
+			mustNoErr(t, err, "get "+label)
+			if got.Consumed != want {
+				t.Fatalf("%s: GetByHash.Consumed = %v, want %v", label, got.Consumed, want)
+			}
+		}
+		for _, h := range []string{"r1", "r2", "other"} {
+			assertConsumed(h, false, "live "+h)
+		}
+
 		n, err := s.RefreshTokens().RevokeFamily(ctx, "fam-1", ref)
 		mustNoErr(t, err, "revoke")
 		if n != 2 {
 			t.Fatalf("revoked = %d, want 2", n)
 		}
 		for _, h := range []string{"r1", "r2"} {
+			assertConsumed(h, true, "revoked "+h)
 			_, err := s.RefreshTokens().Rotate(ctx, h, ref)
 			wantErr(t, err, oauth.ErrAlreadyConsumed, "rotate revoked "+h)
 		}
+		assertConsumed("other", false, "unrelated family live")
 		// A child minted into a revoked family after the revoke (a race with
 		// the replay detector) must be unusable too.
 		mustNoErr(t, s.RefreshTokens().Create(ctx, sampleRefresh("late", "fam-1")), "create late")
+		assertConsumed("late", true, "late child of revoked family")
 		_, err = s.RefreshTokens().Rotate(ctx, "late", ref)
 		wantErr(t, err, oauth.ErrAlreadyConsumed, "rotate late child of revoked family")
-		// Other families are untouched.
+		// Other families are untouched, and rotating marks only that token consumed.
 		_, err = s.RefreshTokens().Rotate(ctx, "other", ref)
 		mustNoErr(t, err, "rotate unrelated family")
+		assertConsumed("other", true, "rotated unrelated family")
 	})
 
 	t.Run("revoke is idempotent and tolerates unknown families", func(t *testing.T) {

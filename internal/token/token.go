@@ -28,6 +28,53 @@ import (
 // issue operation does not specify one.
 const DefaultAccessTokenTTL = time.Hour
 
+// DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
+// not configured otherwise. Refresh tokens are rotated on every use, so this
+// bounds one token; DefaultMaxRefreshFamilyAge bounds the family.
+const DefaultRefreshTokenTTL = 30 * 24 * time.Hour
+
+// DefaultMaxRefreshFamilyAge is the longest a rotation family stays usable,
+// counted from its first token; rotation does not extend it.
+const DefaultMaxRefreshFamilyAge = 90 * 24 * time.Hour
+
+// RefreshPolicy holds the refresh-token lifetime bounds shared by redemption
+// and revocation. Zero values default to DefaultRefreshTokenTTL and
+// DefaultMaxRefreshFamilyAge.
+type RefreshPolicy struct {
+	TTL          time.Duration
+	MaxFamilyAge time.Duration
+}
+
+// FamilyStart returns when rec's rotation family began. Legacy rows written
+// before FamilyCreatedAt was tracked fall back to the token's own issue time
+// (ExpiresAt minus TTL).
+func (p RefreshPolicy) FamilyStart(rec oauth.RefreshToken) time.Time {
+	if !rec.FamilyCreatedAt.IsZero() {
+		return rec.FamilyCreatedAt
+	}
+	ttl := p.TTL
+	if ttl <= 0 {
+		ttl = DefaultRefreshTokenTTL
+	}
+	return rec.ExpiresAt.Add(-ttl)
+}
+
+// FamilyExpired reports whether rec's rotation family has reached or passed
+// its absolute maximum age at now.
+func (p RefreshPolicy) FamilyExpired(rec oauth.RefreshToken, now time.Time) bool {
+	maxAge := p.MaxFamilyAge
+	if maxAge <= 0 {
+		maxAge = DefaultMaxRefreshFamilyAge
+	}
+	return !now.Before(p.FamilyStart(rec).Add(maxAge))
+}
+
+// Expired reports whether rec is expired at now under either its rotation
+// family's absolute deadline or its own per-token expiry.
+func (p RefreshPolicy) Expired(rec oauth.RefreshToken, now time.Time) bool {
+	return p.FamilyExpired(rec, now) || !now.Before(rec.ExpiresAt)
+}
+
 // AccessTokenType is the JOSE typ header for access tokens (RFC 9068 §2.1).
 const AccessTokenType = "at+jwt"
 
@@ -98,6 +145,15 @@ type Config struct {
 
 	// AccessTokenTTL defaults to DefaultAccessTokenTTL when zero.
 	AccessTokenTTL time.Duration
+
+	// RefreshTokenTTL is the per-token refresh lifetime used as the legacy
+	// fallback when a refresh token predates FamilyCreatedAt tracking.
+	// Defaults to DefaultRefreshTokenTTL when zero.
+	RefreshTokenTTL time.Duration
+
+	// MaxRefreshFamilyAge is the fixed maximum age of a refresh-token rotation
+	// family. Defaults to DefaultMaxRefreshFamilyAge when zero.
+	MaxRefreshFamilyAge time.Duration
 }
 
 // Service is the token-lifecycle engine.
@@ -114,6 +170,7 @@ type Service struct {
 	clock        oauth.Clock
 	rnd          oauth.Random
 	ttl          time.Duration
+	refresh      RefreshPolicy
 }
 
 // New validates cfg and returns a Service. It fails closed when a required
@@ -144,11 +201,26 @@ func New(cfg Config) (*Service, error) {
 		clock:        cfg.Clock,
 		rnd:          cfg.Random,
 		ttl:          cfg.AccessTokenTTL,
+		refresh: RefreshPolicy{
+			TTL:          cfg.RefreshTokenTTL,
+			MaxFamilyAge: cfg.MaxRefreshFamilyAge,
+		},
 	}
 	if s.ttl <= 0 {
 		s.ttl = DefaultAccessTokenTTL
 	}
+	if s.refresh.TTL <= 0 {
+		s.refresh.TTL = DefaultRefreshTokenTTL
+	}
+	if s.refresh.MaxFamilyAge <= 0 {
+		s.refresh.MaxFamilyAge = DefaultMaxRefreshFamilyAge
+	}
 	return s, nil
+}
+
+// RefreshPolicy returns the service's effective refresh-token lifetime bounds.
+func (s *Service) RefreshPolicy() RefreshPolicy {
+	return s.refresh
 }
 
 // IssueParams names the subject and scope of an access token.
@@ -705,52 +777,55 @@ func (s *Service) Introspect(ctx context.Context, token string) (TokenInfo, erro
 	}, nil
 }
 
-// Revoke revokes a token on behalf of clientID (RFC 7009). The token may be an
-// access token (a signed JWT resolved by its jti) or a refresh token (an opaque
-// value looked up by its SHA-256 hash, then revoking its whole rotation family).
-// tokenTypeHint is only a hint (RFC 7009 §2.1): the caller still searches the
-// token by both shapes, so a mismatched hint never hides a token that exists in
-// the other family. Owner binding: only the client that holds the token may
-// revoke it. A wrong owner, an unknown token, or a malformed token is not an
-// error and not a revoke — the endpoint still answers 200 (RFC 7009 §2.1
-// forbids leaking whether the token belonged to another client).
+// ErrRevocationNotAllowed is the generic refusal for another client's active
+// token. Only an authenticated caller may learn of this distinction.
+var ErrRevocationNotAllowed = oauth.InvalidRequest("")
+
+// Revoke accepts either token type regardless of tokenTypeHint (RFC 7009
+// §2.1). We reject a different owner only for a known active token; unknown,
+// invalid and inactive tokens still get an idempotent success response.
 func (s *Service) Revoke(ctx context.Context, tokenValue, clientID, tokenTypeHint string) error {
-	// Refresh-token path: opaque value looked up by hash, revoking its family.
-	// A refresh token is never a JWT, so this lookup is tried for every value
-	// regardless of the hint (a wrong access_token hint must still find it).
+	return s.RevokeWithRefreshPolicy(ctx, tokenValue, clientID, tokenTypeHint, s.refresh)
+}
+
+// RevokeWithRefreshPolicy applies Revoke using the supplied refresh-token
+// lifetime policy so callers paired with an authcode.Service evaluate the same
+// family deadline and fallback expiry rule as owner redemption.
+func (s *Service) RevokeWithRefreshPolicy(ctx context.Context, tokenValue, clientID, tokenTypeHint string, policy RefreshPolicy) error {
+	if clientID == "" {
+		return nil
+	}
 	if rec, err := s.store.RefreshTokens().GetByHash(ctx, hashRefresh(tokenValue)); err == nil {
-		if clientID != "" && rec.ClientID == clientID {
-			// Revoking a refresh token ends its grant: the family and every
-			// access token issued under it. A record that predates grant
-			// linking falls back to its family id.
-			grantID := rec.GrantID
-			if grantID == "" {
-				grantID = rec.FamilyID
+		if rec.ClientID != clientID {
+			if !rec.Consumed && !policy.Expired(rec, s.clock.Now()) {
+				return ErrRevocationNotAllowed
 			}
-			if rerr := oauth.RevokeGrant(ctx, s.store, rec.FamilyID, grantID, s.clock.Now()); rerr != nil {
-				return oauth.ServerError(rerr)
-			}
+			return nil
 		}
-		// Unknown family is not an error; wrong owner is not an error and not a
-		// revoke. Either way the endpoint answers 200 without leaking existence.
+		// The owner can end the whole grant, including rotated descendants.
+		// Records that predate grant linking fall back to their family id.
+		grantID := rec.GrantID
+		if grantID == "" {
+			grantID = rec.FamilyID
+		}
+		if err := oauth.RevokeGrant(ctx, s.store, rec.FamilyID, grantID, s.clock.Now()); err != nil {
+			return oauth.ServerError(err)
+		}
 		return nil
 	} else if !errors.Is(err, oauth.ErrNotFound) {
 		return oauth.ServerError(err)
 	}
 
-	// Access-token path: resolve the JWT and revoke by jti.
-	c, err := s.resolve(ctx, tokenValue)
-	if err != nil {
-		return nil
+	// Check both the signed JWT and its persisted state before refusing.
+	info, err := s.Introspect(ctx, tokenValue)
+	if err != nil || !info.Active {
+		return err
 	}
-	if clientID == "" || c.ClientID != clientID {
-		return nil
+	if info.ClientID != clientID {
+		return ErrRevocationNotAllowed
 	}
-	_, err = s.store.AccessTokens().Revoke(ctx, c.JTI, s.clock.Now())
-	if errors.Is(err, oauth.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
+	_, err = s.store.AccessTokens().Revoke(ctx, info.JTI, s.clock.Now())
+	if err != nil && !errors.Is(err, oauth.ErrNotFound) {
 		return oauth.ServerError(err)
 	}
 	return nil

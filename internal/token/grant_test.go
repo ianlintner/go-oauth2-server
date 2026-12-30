@@ -97,8 +97,8 @@ func TestRevokeRefreshTokenRevokesItsAccessTokens(t *testing.T) {
 	raw := seedGrantRefresh(t, st, "rt-a", "f1", "g1", "c1", clk.t.Add(time.Hour))
 
 	// Another client may not end the grant.
-	if err := svc.Revoke(ctx, raw, "c2", ""); err != nil {
-		t.Fatalf("revoke by other client: %v", err)
+	if err := oauth.AsError(svc.Revoke(ctx, raw, "c2", "")); err == nil || err.Code != oauth.CodeInvalidRequest {
+		t.Fatal("expected invalid_request for another client's active refresh token")
 	}
 	if accessRevoked(t, st, inGrant) {
 		t.Fatal("a different client revoked the grant")
