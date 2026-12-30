@@ -705,52 +705,48 @@ func (s *Service) Introspect(ctx context.Context, token string) (TokenInfo, erro
 	}, nil
 }
 
-// Revoke revokes a token on behalf of clientID (RFC 7009). The token may be an
-// access token (a signed JWT resolved by its jti) or a refresh token (an opaque
-// value looked up by its SHA-256 hash, then revoking its whole rotation family).
-// tokenTypeHint is only a hint (RFC 7009 §2.1): the caller still searches the
-// token by both shapes, so a mismatched hint never hides a token that exists in
-// the other family. Owner binding: only the client that holds the token may
-// revoke it. A wrong owner, an unknown token, or a malformed token is not an
-// error and not a revoke — the endpoint still answers 200 (RFC 7009 §2.1
-// forbids leaking whether the token belonged to another client).
+// ErrRevocationNotAllowed is the generic refusal for another client's active
+// token. Only an authenticated caller may learn of this distinction.
+var ErrRevocationNotAllowed = oauth.InvalidRequest("")
+
+// Revoke accepts either token type regardless of tokenTypeHint (RFC 7009
+// §2.1). We reject a different owner only for a known active token; unknown,
+// invalid and inactive tokens still get an idempotent success response.
 func (s *Service) Revoke(ctx context.Context, tokenValue, clientID, tokenTypeHint string) error {
-	// Refresh-token path: opaque value looked up by hash, revoking its family.
-	// A refresh token is never a JWT, so this lookup is tried for every value
-	// regardless of the hint (a wrong access_token hint must still find it).
+	if clientID == "" {
+		return nil
+	}
 	if rec, err := s.store.RefreshTokens().GetByHash(ctx, hashRefresh(tokenValue)); err == nil {
-		if clientID != "" && rec.ClientID == clientID {
-			// Revoking a refresh token ends its grant: the family and every
-			// access token issued under it. A record that predates grant
-			// linking falls back to its family id.
-			grantID := rec.GrantID
-			if grantID == "" {
-				grantID = rec.FamilyID
+		if rec.ClientID != clientID {
+			if !rec.Consumed && s.clock.Now().Before(rec.ExpiresAt) {
+				return ErrRevocationNotAllowed
 			}
-			if rerr := oauth.RevokeGrant(ctx, s.store, rec.FamilyID, grantID, s.clock.Now()); rerr != nil {
-				return oauth.ServerError(rerr)
-			}
+			return nil
 		}
-		// Unknown family is not an error; wrong owner is not an error and not a
-		// revoke. Either way the endpoint answers 200 without leaking existence.
+		// The owner can end the whole grant, including rotated descendants.
+		// Records that predate grant linking fall back to their family id.
+		grantID := rec.GrantID
+		if grantID == "" {
+			grantID = rec.FamilyID
+		}
+		if err := oauth.RevokeGrant(ctx, s.store, rec.FamilyID, grantID, s.clock.Now()); err != nil {
+			return oauth.ServerError(err)
+		}
 		return nil
 	} else if !errors.Is(err, oauth.ErrNotFound) {
 		return oauth.ServerError(err)
 	}
 
-	// Access-token path: resolve the JWT and revoke by jti.
-	c, err := s.resolve(ctx, tokenValue)
-	if err != nil {
-		return nil
+	// Check both the signed JWT and its persisted state before refusing.
+	info, err := s.Introspect(ctx, tokenValue)
+	if err != nil || !info.Active {
+		return err
 	}
-	if clientID == "" || c.ClientID != clientID {
-		return nil
+	if info.ClientID != clientID {
+		return ErrRevocationNotAllowed
 	}
-	_, err = s.store.AccessTokens().Revoke(ctx, c.JTI, s.clock.Now())
-	if errors.Is(err, oauth.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
+	_, err = s.store.AccessTokens().Revoke(ctx, info.JTI, s.clock.Now())
+	if err != nil && !errors.Is(err, oauth.ErrNotFound) {
 		return oauth.ServerError(err)
 	}
 	return nil

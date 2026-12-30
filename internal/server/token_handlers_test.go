@@ -328,19 +328,89 @@ func TestRevokeReleasesTheTokenThenItIsInactive(t *testing.T) {
 	}
 }
 
-func TestRevokeAnswers200ForAnotherClientsToken(t *testing.T) {
+func TestRevokeRejectsAnotherClientsActiveToken(t *testing.T) {
+	e := newTokenEnv(t)
+	addRefreshClients(t, e)
+	owner := basic(confRTClient, confRTSecret)
+	other := basic("client-b", "other-test-secret")
+	for _, tc := range []struct {
+		name, hint string
+		refresh    bool
+	}{
+		{"access", "", false},
+		{"access with refresh hint", "&token_type_hint=refresh_token", false},
+		{"refresh", "", true},
+		{"refresh with access hint", "&token_type_hint=access_token", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair := e.issuePair(t, confRTClient, nil, owner)
+			checkActive := func() {
+				t.Helper()
+				rec := e.postForm("/oauth/introspect", "token="+pair.access, owner)
+				if rec.Code != http.StatusOK || jsonBody(t, rec)["active"] != true {
+					t.Fatal("owner's access token is not active")
+				}
+			}
+			checkActive()
+			value := pair.access
+			if tc.refresh {
+				value = pair.refresh
+			}
+			rev := e.postForm("/oauth/revoke", "token="+value+tc.hint, other)
+			if rev.Code != http.StatusBadRequest {
+				t.Errorf("revoke = %d, want 400", rev.Code)
+			} else if body := jsonBody(t, rev); body["error"] != "invalid_request" || len(body) != 1 {
+				t.Error("expected only the generic invalid_request error")
+			}
+			// Neither token in the grant may be affected by the refusal.
+			checkActive()
+			next := e.tokenWithProof(t, refreshForm(pair.refresh, ""), nil, owner)
+			if next.code != http.StatusOK || next.access == "" || next.refresh == "" {
+				t.Fatal("owner could not rotate the refresh token")
+			}
+		})
+	}
+}
+
+func TestRevokeInactiveTokensIsIdempotent(t *testing.T) {
+	e := newTokenEnv(t)
+	addRefreshClients(t, e)
+	owner := basic(confRTClient, confRTSecret)
+	other := basic("client-b", "other-test-secret")
+	revoke := func(value string, auth reqOpt) {
+		t.Helper()
+		rec := e.postForm("/oauth/revoke", "token="+value, auth)
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Fatalf("revoke = %d, want empty 200", rec.Code)
+		}
+	}
+	pair := e.issuePair(t, confRTClient, nil, owner)
+	revoke(pair.access+".invalid", other)
+	next := e.tokenWithProof(t, refreshForm(pair.refresh, ""), nil, owner)
+	if next.code != http.StatusOK || next.refresh == "" {
+		t.Fatal("expected a successful rotation")
+	}
+	revoke(pair.refresh, other) // already rotated
+	for _, value := range []string{pair.access, next.refresh} {
+		revoke(value, owner)
+		revoke(value, owner)
+		revoke(value, other)
+	}
+	if rec := e.postForm("/oauth/introspect", "token="+next.access, owner); rec.Code != http.StatusOK || jsonBody(t, rec)["active"] != false {
+		t.Fatal("owner's refresh revocation did not end the grant")
+	}
+	pair = e.issuePair(t, confRTClient, nil, owner)
+	e.clock.t = e.clock.Now().Add(authcode.DefaultRefreshTokenTTL)
+	revoke(pair.access, other)
+	revoke(pair.refresh, other)
+}
+
+func TestRevokeRequiresValidClientCredentials(t *testing.T) {
 	e := newTokenEnv(t)
 	at := e.issueAccessToken(t, "client-a", "user-1")
-
-	// client-b tries to revoke client-a's token: 200, and the token is NOT
-	// revoked (owner binding), so client-a still sees it active.
-	rev := e.postForm("/oauth/revoke", "token="+at.Value, basic("client-b", "other-test-secret"))
-	if rev.Code != http.StatusOK {
-		t.Fatalf("revoke = %d %q", rev.Code, rev.Body.String())
-	}
-	rec := e.postForm("/oauth/introspect", "token="+at.Value, basic("client-a", "test-only-secret"))
-	if body := introspectBodyVal(t, rec); body["active"] != true {
-		t.Fatalf("token incorrectly revoked by another client: %v", body)
+	rec := e.postForm("/oauth/revoke", "token="+at.Value, basic("client-b", "wrong"))
+	if rec.Code != http.StatusUnauthorized || jsonBody(t, rec)["error"] != "invalid_client" || rec.Header().Get("WWW-Authenticate") == "" {
+		t.Fatal("expected 401 invalid_client with an authentication challenge")
 	}
 }
 
@@ -467,6 +537,18 @@ func TestIntrospectStillServesConfidentialClient(t *testing.T) {
 	rec := e.postForm("/oauth/introspect", "token="+at.Value, basic("client-a", "test-only-secret"))
 	if rec.Code != http.StatusOK || jsonBody(t, rec)["active"] != true {
 		t.Fatalf("status = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRevokePublicClientIdentificationDoesNotRevealActiveTokens(t *testing.T) {
+	e := newTokenEnv(t)
+	at := e.issueAccessToken(t, "client-a", "user-1")
+	rec := e.postForm("/oauth/revoke", "token="+at.Value+"&client_id=client-public")
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatal("public client identification alone must not reveal token state")
+	}
+	if _, err := e.tokens.VerifyAccessToken(context.Background(), at.Value); err != nil {
+		t.Fatal("public client revoked another client's token")
 	}
 }
 

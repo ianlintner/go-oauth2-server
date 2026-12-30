@@ -165,6 +165,9 @@ type AuthorizationCode struct {
 type RefreshToken struct {
 	TokenHash string
 	FamilyID  string
+	// Consumed is reported by GetByHash when the token has rotated or its
+	// family has been revoked. Only Rotate can atomically consume a token.
+	Consumed bool
 	// GrantID is the grant the token belongs to; "" marks a record that
 	// predates grant linking.
 	GrantID  string

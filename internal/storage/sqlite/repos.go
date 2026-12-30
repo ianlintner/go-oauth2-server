@@ -488,8 +488,10 @@ func (r *refreshRepo) GetByHash(ctx context.Context, tokenHash string) (oauth.Re
 		t                            oauth.RefreshToken
 		expires, familyCreated, auth int64
 	)
-	err := r.db.QueryRowContext(ctx, `SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
-		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated, &t.ACR, &auth)
+	err := r.db.QueryRowContext(ctx, `SELECT token_hash, family_id, grant_id, client_id, user_id, scope, audience, dpop_jkt, authorization_details, expires_at, family_created_at, acr, auth_time,
+		rotated_at IS NOT NULL OR EXISTS (SELECT 1 FROM refresh_families f WHERE f.family_id = refresh_tokens.family_id)
+		FROM refresh_tokens WHERE token_hash = ?`, tokenHash).
+		Scan(&t.TokenHash, &t.FamilyID, &t.GrantID, &t.ClientID, &t.UserID, &t.Scope, audienceScanner{&t.Audience}, &t.DPoPJKT, &t.AuthorizationDetails, &expires, &familyCreated, &t.ACR, &auth, &t.Consumed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauth.RefreshToken{}, oauth.ErrNotFound
 	}

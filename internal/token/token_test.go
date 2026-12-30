@@ -311,8 +311,8 @@ func TestRevokeOwnerBinding(t *testing.T) {
 	res := issue(t, svc, "client-a", "u", "read")
 
 	// A different client must not revoke it.
-	if err := svc.Revoke(context.Background(), res.Value, "client-b", ""); err != nil {
-		t.Fatalf("revoke by wrong client errored: %v", err)
+	if err := oauth.AsError(svc.Revoke(context.Background(), res.Value, "client-b", "")); err == nil || err.Code != oauth.CodeInvalidRequest {
+		t.Fatal("expected invalid_request for another client's active access token")
 	}
 	if info, _ := svc.Introspect(context.Background(), res.Value); !info.Active {
 		t.Fatalf("token was revoked by a client that does not own it")
@@ -332,6 +332,12 @@ func TestRevokeUnknownTokenIsNotAnError(t *testing.T) {
 	svc, _ := newService(t, ks, newStore(t))
 	if err := svc.Revoke(context.Background(), "garbage", "c", ""); err != nil {
 		t.Fatalf("revoking an unknown token errored: %v", err)
+	}
+	// A valid signature alone does not establish that the token is active.
+	other, _ := newService(t, ks, newStore(t))
+	at := issue(t, other, "client-a", "u", "read")
+	if err := svc.Revoke(context.Background(), at.Value, "client-b", ""); err != nil {
+		t.Fatal("unexpected error revoking a signed but unregistered access token")
 	}
 }
 
@@ -419,9 +425,8 @@ func TestRevokeRefreshTokenWrongOwnerDoesNotRevoke(t *testing.T) {
 
 	raw := seedRefresh(t, st, "opaque-refresh-value-4", "fam-4", "client-a", clk.t.Add(time.Hour))
 
-	// A different client cannot revoke it, and it is not an error (no leak).
-	if err := svc.Revoke(context.Background(), raw, "client-b", "refresh_token"); err != nil {
-		t.Fatalf("revoke by wrong client errored: %v", err)
+	if err := oauth.AsError(svc.Revoke(context.Background(), raw, "client-b", "refresh_token")); err == nil || err.Code != oauth.CodeInvalidRequest {
+		t.Fatal("expected invalid_request for another client's active refresh token")
 	}
 	// The family is still live: the owner can still rotate.
 	if _, err := svc.RotateRefresh(context.Background(), refreshHash(raw), "fam-4"); err != nil {
@@ -434,6 +439,20 @@ func TestRevokeRefreshTokenUnknownValueIsNotAnError(t *testing.T) {
 	svc, _ := newService(t, ks, newStore(t))
 	if err := svc.Revoke(context.Background(), "no-such-refresh-token", "client-a", "refresh_token"); err != nil {
 		t.Fatalf("revoking an unknown refresh token errored: %v", err)
+	}
+}
+
+func TestRevokeRefreshTokenInAlreadyRevokedFamily(t *testing.T) {
+	st := newStore(t)
+	svc, clk := newService(t, newKeySet(t), st)
+	ctx := context.Background()
+	if _, err := st.RefreshTokens().RevokeFamily(ctx, "fam", clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// A late child is inactive even though it has never been rotated.
+	raw := seedRefresh(t, st, "late-child", "fam", "client-a", clk.Now().Add(time.Hour))
+	if err := svc.Revoke(ctx, raw, "client-b", ""); err != nil {
+		t.Fatal("unexpected error revoking an inactive refresh token")
 	}
 }
 

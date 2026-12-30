@@ -183,10 +183,9 @@ func introspectBody(info token.TokenInfo) map[string]any {
 
 // ---- POST /oauth/revoke ----
 
-// revoke implements the token revocation endpoint (RFC 7009 §2). The caller
-// authenticates as a client and may revoke only its own tokens; any other
-// outcome still answers 200 so the server never leaks which token belonged to
-// which client.
+// revoke implements RFC 7009 §2. An authenticated client presenting another
+// client's active token receives invalid_request. A public client is only
+// identified, so it may revoke its own tokens but not learn others' state.
 func (h *oauthHandlers) revoke(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
@@ -208,7 +207,8 @@ func (h *oauthHandlers) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.tokens.Revoke(r.Context(), tokenValue, client.ID, p.Get("token_type_hint")); err != nil {
+	err = h.tokens.Revoke(r.Context(), tokenValue, client.ID, p.Get("token_type_hint"))
+	if err != nil && !(client.Public && err == token.ErrRevocationNotAllowed) {
 		h.fail(w, r, err)
 		return
 	}
