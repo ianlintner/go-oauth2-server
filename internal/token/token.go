@@ -28,6 +28,53 @@ import (
 // issue operation does not specify one.
 const DefaultAccessTokenTTL = time.Hour
 
+// DefaultRefreshTokenTTL is how long a minted refresh token stays usable when
+// not configured otherwise. Refresh tokens are rotated on every use, so this
+// bounds one token; DefaultMaxRefreshFamilyAge bounds the family.
+const DefaultRefreshTokenTTL = 30 * 24 * time.Hour
+
+// DefaultMaxRefreshFamilyAge is the longest a rotation family stays usable,
+// counted from its first token; rotation does not extend it.
+const DefaultMaxRefreshFamilyAge = 90 * 24 * time.Hour
+
+// RefreshPolicy holds the refresh-token lifetime bounds shared by redemption
+// and revocation. Zero values default to DefaultRefreshTokenTTL and
+// DefaultMaxRefreshFamilyAge.
+type RefreshPolicy struct {
+	TTL          time.Duration
+	MaxFamilyAge time.Duration
+}
+
+// FamilyStart returns when rec's rotation family began. Legacy rows written
+// before FamilyCreatedAt was tracked fall back to the token's own issue time
+// (ExpiresAt minus TTL).
+func (p RefreshPolicy) FamilyStart(rec oauth.RefreshToken) time.Time {
+	if !rec.FamilyCreatedAt.IsZero() {
+		return rec.FamilyCreatedAt
+	}
+	ttl := p.TTL
+	if ttl <= 0 {
+		ttl = DefaultRefreshTokenTTL
+	}
+	return rec.ExpiresAt.Add(-ttl)
+}
+
+// FamilyExpired reports whether rec's rotation family has reached or passed
+// its absolute maximum age at now.
+func (p RefreshPolicy) FamilyExpired(rec oauth.RefreshToken, now time.Time) bool {
+	maxAge := p.MaxFamilyAge
+	if maxAge <= 0 {
+		maxAge = DefaultMaxRefreshFamilyAge
+	}
+	return !now.Before(p.FamilyStart(rec).Add(maxAge))
+}
+
+// Expired reports whether rec is expired at now under either its rotation
+// family's absolute deadline or its own per-token expiry.
+func (p RefreshPolicy) Expired(rec oauth.RefreshToken, now time.Time) bool {
+	return p.FamilyExpired(rec, now) || !now.Before(rec.ExpiresAt)
+}
+
 // AccessTokenType is the JOSE typ header for access tokens (RFC 9068 §2.1).
 const AccessTokenType = "at+jwt"
 
@@ -98,6 +145,15 @@ type Config struct {
 
 	// AccessTokenTTL defaults to DefaultAccessTokenTTL when zero.
 	AccessTokenTTL time.Duration
+
+	// RefreshTokenTTL is the per-token refresh lifetime used as the legacy
+	// fallback when a refresh token predates FamilyCreatedAt tracking.
+	// Defaults to DefaultRefreshTokenTTL when zero.
+	RefreshTokenTTL time.Duration
+
+	// MaxRefreshFamilyAge is the fixed maximum age of a refresh-token rotation
+	// family. Defaults to DefaultMaxRefreshFamilyAge when zero.
+	MaxRefreshFamilyAge time.Duration
 }
 
 // Service is the token-lifecycle engine.
@@ -114,6 +170,7 @@ type Service struct {
 	clock        oauth.Clock
 	rnd          oauth.Random
 	ttl          time.Duration
+	refresh      RefreshPolicy
 }
 
 // New validates cfg and returns a Service. It fails closed when a required
@@ -144,11 +201,26 @@ func New(cfg Config) (*Service, error) {
 		clock:        cfg.Clock,
 		rnd:          cfg.Random,
 		ttl:          cfg.AccessTokenTTL,
+		refresh: RefreshPolicy{
+			TTL:          cfg.RefreshTokenTTL,
+			MaxFamilyAge: cfg.MaxRefreshFamilyAge,
+		},
 	}
 	if s.ttl <= 0 {
 		s.ttl = DefaultAccessTokenTTL
 	}
+	if s.refresh.TTL <= 0 {
+		s.refresh.TTL = DefaultRefreshTokenTTL
+	}
+	if s.refresh.MaxFamilyAge <= 0 {
+		s.refresh.MaxFamilyAge = DefaultMaxRefreshFamilyAge
+	}
 	return s, nil
+}
+
+// RefreshPolicy returns the service's effective refresh-token lifetime bounds.
+func (s *Service) RefreshPolicy() RefreshPolicy {
+	return s.refresh
 }
 
 // IssueParams names the subject and scope of an access token.
@@ -713,12 +785,19 @@ var ErrRevocationNotAllowed = oauth.InvalidRequest("")
 // §2.1). We reject a different owner only for a known active token; unknown,
 // invalid and inactive tokens still get an idempotent success response.
 func (s *Service) Revoke(ctx context.Context, tokenValue, clientID, tokenTypeHint string) error {
+	return s.RevokeWithRefreshPolicy(ctx, tokenValue, clientID, tokenTypeHint, s.refresh)
+}
+
+// RevokeWithRefreshPolicy applies Revoke using the supplied refresh-token
+// lifetime policy so callers paired with an authcode.Service evaluate the same
+// family deadline and fallback expiry rule as owner redemption.
+func (s *Service) RevokeWithRefreshPolicy(ctx context.Context, tokenValue, clientID, tokenTypeHint string, policy RefreshPolicy) error {
 	if clientID == "" {
 		return nil
 	}
 	if rec, err := s.store.RefreshTokens().GetByHash(ctx, hashRefresh(tokenValue)); err == nil {
 		if rec.ClientID != clientID {
-			if !rec.Consumed && s.clock.Now().Before(rec.ExpiresAt) {
+			if !rec.Consumed && !policy.Expired(rec, s.clock.Now()) {
 				return ErrRevocationNotAllowed
 			}
 			return nil

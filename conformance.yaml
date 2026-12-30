@@ -17,15 +17,14 @@
 # ships all three, but `extended-grants` here claims device grant only —
 # do not read it as PAR/registration conformance. See docs/extended-grants.md.
 #
-# NOTE (token-lifecycle): all stable token-lifecycle scenarios now pass. The
-# two reference-deviation scenarios (revocation.cross-client and
-# revocation.refresh-cascades-to-access) are SHOULD-level deviations that the
-# runner defers rather than fails. revocation.cross-client still matches the
-# reference SUT's behaviour. Revoking a refresh token, or replaying a refresh
-# token or an authorization code, now also revokes the access tokens of the same
-# grant (RFC 7009 §2.1, RFC 9700 §4.14.2), so revocation.refresh-cascades-to-access
-# deviates from the reference on purpose. The contract runner was not run for
-# this change: whether the deferred scenario now asserts and passes is unverified.
+# Token lifecycle: all 37 scenarios pass at this pin, including the two
+# reference deviations. An authenticated non-owner gets 400 invalid_request
+# for an active token without changing the owner's grant. The exact status
+# and error are project policy, not an RFC 7009 mandate. Unknown, expired,
+# rotated or already revoked tokens still get 200 on a non-owner request.
+# Revoking a refresh token, or replaying a refresh token or authorization
+# code, also revokes the grant's access tokens (RFC 7009 §2.1, RFC 9700
+# §4.14.2).
 implementation: go-oauth2-server
 contract: d033aeb5e9c000a143511317d9306d419a8252a3
 # sender-constrained (v0.5): see docs/sender-constrained.md. Only the 7

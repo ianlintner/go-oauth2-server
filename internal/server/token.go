@@ -207,7 +207,7 @@ func (h *oauthHandlers) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.tokens.Revoke(r.Context(), tokenValue, client.ID, p.Get("token_type_hint"))
+	err = h.tokens.RevokeWithRefreshPolicy(r.Context(), tokenValue, client.ID, p.Get("token_type_hint"), h.svc.RefreshPolicy())
 	if err != nil && !(client.Public && err == token.ErrRevocationNotAllowed) {
 		h.fail(w, r, err)
 		return

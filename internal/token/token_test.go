@@ -442,6 +442,105 @@ func TestRevokeRefreshTokenUnknownValueIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestRevokeRefreshTokenRespectsFamilyDeadline(t *testing.T) {
+	const day = 24 * time.Hour
+	ks := newKeySet(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name          string
+		refreshTTL    time.Duration
+		maxFamilyAge  time.Duration
+		familyCreated func(now time.Time) time.Time
+		expiresAt     func(now time.Time) time.Time
+		wantRefused   bool
+	}{
+		{
+			name:          "default cap before deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-token.DefaultMaxRefreshFamilyAge + time.Second) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantRefused:   true,
+		},
+		{
+			name:          "default cap at deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-token.DefaultMaxRefreshFamilyAge) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantRefused:   false,
+		},
+		{
+			name:          "default cap after deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-100 * day) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantRefused:   false,
+		},
+		{
+			name:          "custom config before deadline",
+			refreshTTL:    15 * day,
+			maxFamilyAge:  10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(5*day + time.Second) },
+			wantRefused:   true,
+		},
+		{
+			name:          "custom config at deadline",
+			refreshTTL:    15 * day,
+			maxFamilyAge:  10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(5 * day) },
+			wantRefused:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newStore(t)
+			clk := &fixedClock{t: time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)}
+			svc, err := token.New(token.Config{
+				Issuer:              testIssuer,
+				Signer:              jwt.NewSigner(ks, jwt.WithType("at+jwt")),
+				Verifier:            jwt.NewVerifier(ks, jwt.WithRequiredType("at+jwt")),
+				Keys:                ks,
+				Store:               st,
+				Clock:               clk,
+				Random:              &seqRandom{},
+				RefreshTokenTTL:     tc.refreshTTL,
+				MaxRefreshFamilyAge: tc.maxFamilyAge,
+			})
+			if err != nil {
+				t.Fatalf("new service: %v", err)
+			}
+			now := clk.Now()
+			raw := "rt-deadline-unit"
+			if err := st.RefreshTokens().Create(ctx, oauth.RefreshToken{
+				TokenHash:       refreshHash(raw),
+				FamilyID:        "fam-deadline",
+				ClientID:        "client-a",
+				UserID:          "u",
+				Scope:           "read",
+				ExpiresAt:       tc.expiresAt(now),
+				FamilyCreatedAt: tc.familyCreated(now),
+			}); err != nil {
+				t.Fatalf("create refresh token: %v", err)
+			}
+			err = svc.Revoke(ctx, raw, "client-b", "refresh_token")
+			if tc.wantRefused {
+				if oauthErr := oauth.AsError(err); oauthErr == nil || oauthErr.Code != oauth.CodeInvalidRequest {
+					t.Fatalf("non-owner revoke err = %v, want invalid_request", err)
+				}
+			} else if err != nil {
+				t.Fatalf("non-owner revoke err = %v, want nil", err)
+			}
+			got, err := st.RefreshTokens().GetByHash(ctx, refreshHash(raw))
+			if err != nil {
+				t.Fatalf("get refresh token: %v", err)
+			}
+			if got.Consumed {
+				t.Fatal("non-owner revoke mutated stored refresh token")
+			}
+		})
+	}
+}
+
 func TestRevokeRefreshTokenInAlreadyRevokedFamily(t *testing.T) {
 	st := newStore(t)
 	svc, clk := newService(t, newKeySet(t), st)
@@ -460,18 +559,33 @@ func TestRevokeRefreshTokenRevokesActiveDescendants(t *testing.T) {
 	ks := newKeySet(t)
 	st := newStore(t)
 	svc, clk := newService(t, ks, st)
+	ctx := context.Background()
 
-	// A family with two members: the original (already rotated) and an active
-	// descendant that has not yet been consumed.
+	// Seed a family and actually rotate the parent into a live successor.
 	parent := seedRefresh(t, st, "opaque-parent", "fam-dec", "client-a", clk.t.Add(time.Hour))
+	if _, err := svc.RotateRefresh(ctx, refreshHash(parent), "fam-dec"); err != nil {
+		t.Fatalf("rotate parent: %v", err)
+	}
 	child := seedRefresh(t, st, "opaque-child", "fam-dec", "client-a", clk.t.Add(time.Hour))
 
-	// Revoking the parent must revoke the whole family, so the still-active
-	// child becomes unredeemable (family replay invariant, RFC 7009 §2.1).
-	if err := svc.Revoke(context.Background(), parent, "client-a", "refresh_token"); err != nil {
+	// A non-owner revoking the already-rotated parent is idempotent and leaves
+	// the successor usable.
+	if err := svc.Revoke(ctx, parent, "client-b", "refresh_token"); err != nil {
+		t.Fatalf("non-owner revoke of rotated parent: %v", err)
+	}
+	// Verify the successor remains usable before own revocation by rotating it
+	// into the next active descendant.
+	if _, err := svc.RotateRefresh(ctx, refreshHash(child), "fam-dec"); err != nil {
+		t.Fatalf("rotate successor before own revocation: %v", err)
+	}
+	grandchild := seedRefresh(t, st, "opaque-grandchild", "fam-dec", "client-a", clk.t.Add(time.Hour))
+
+	// Own revocation of the rotated parent must still revoke the whole family,
+	// so the active descendant becomes unredeemable (RFC 7009 §2.1).
+	if err := svc.Revoke(ctx, parent, "client-a", "refresh_token"); err != nil {
 		t.Fatalf("revoke parent: %v", err)
 	}
-	if _, err := svc.RotateRefresh(context.Background(), refreshHash(child), "fam-dec"); !errors.Is(err, oauth.ErrAlreadyConsumed) {
+	if _, err := svc.RotateRefresh(ctx, refreshHash(grandchild), "fam-dec"); !errors.Is(err, oauth.ErrAlreadyConsumed) {
 		t.Fatalf("active descendant still redeemable after family revoke: %v", err)
 	}
 }

@@ -405,6 +405,181 @@ func TestRevokeInactiveTokensIsIdempotent(t *testing.T) {
 	revoke(pair.refresh, other)
 }
 
+func TestRevokeNonOwnerRefreshFamilyDeadlineWithFutureExpiry(t *testing.T) {
+	const day = 24 * time.Hour
+	newEnv := func(t *testing.T, refreshTTL, maxAge time.Duration) *tokenEnv {
+		t.Helper()
+		e := newTokenEnv(t)
+		addRefreshClients(t, e)
+		if refreshTTL > 0 || maxAge > 0 {
+			sess, err := session.New([]byte("0123456789abcdef0123456789abcdef"), e.clock, true, e.store.Sessions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := authcode.New(authcode.Config{
+				Store:               e.store,
+				Clock:               e.clock,
+				Random:              oauth.CryptoRandom{},
+				Tokens:              e.tokens,
+				RefreshTokenTTL:     refreshTTL,
+				MaxRefreshFamilyAge: maxAge,
+				Issuer:              issuer,
+				TokenEndpoint:       issuer + "/oauth/token",
+				JWKSCache:           jwtassert.NewCache(nil, false),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.svc = svc
+			e.h = server.New(server.Deps{
+				Service: svc, Sessions: sess, Issuer: issuer, Conformance: true,
+				Tokens: e.tokens,
+			})
+		}
+		return e
+	}
+
+	owner := basic(confRTClient, confRTSecret)
+	other := basic("client-b", "other-test-secret")
+	cases := []struct {
+		name          string
+		refreshTTL    time.Duration // 0 uses default (30d)
+		maxAge        time.Duration // 0 uses default (90d)
+		familyCreated func(now time.Time) time.Time
+		expiresAt     func(now time.Time) time.Time
+		wantActive    bool
+	}{
+		{
+			name:          "default cap before deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-authcode.DefaultMaxRefreshFamilyAge + time.Second) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantActive:    true,
+		},
+		{
+			name:          "default cap at deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-authcode.DefaultMaxRefreshFamilyAge) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantActive:    false,
+		},
+		{
+			name:          "default cap after deadline with future expiry",
+			familyCreated: func(now time.Time) time.Time { return now.Add(-100 * day) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(100 * day) },
+			wantActive:    false,
+		},
+		{
+			name:          "custom cap before deadline with future expiry",
+			maxAge:        10 * day,
+			familyCreated: func(now time.Time) time.Time { return now.Add(-10*day + time.Second) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(30 * day) },
+			wantActive:    true,
+		},
+		{
+			name:          "custom cap at deadline with future expiry",
+			maxAge:        10 * day,
+			familyCreated: func(now time.Time) time.Time { return now.Add(-10 * day) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(30 * day) },
+			wantActive:    false,
+		},
+		{
+			name:          "custom cap after deadline with future expiry",
+			maxAge:        10 * day,
+			familyCreated: func(now time.Time) time.Time { return now.Add(-11 * day) },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(30 * day) },
+			wantActive:    false,
+		},
+		{
+			name:          "legacy zero family_created_at before custom cap",
+			maxAge:        10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(20*day + time.Second) },
+			wantActive:    true,
+		},
+		{
+			name:          "legacy zero family_created_at at custom cap",
+			maxAge:        10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(20 * day) },
+			wantActive:    false,
+		},
+		{
+			name:          "legacy zero family_created_at after custom cap",
+			maxAge:        10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(20*day - time.Second) },
+			wantActive:    false,
+		},
+		{
+			name:          "legacy zero family_created_at custom ttl before cap",
+			refreshTTL:    15 * day,
+			maxAge:        10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(5*day + time.Second) },
+			wantActive:    true,
+		},
+		{
+			name:          "legacy zero family_created_at custom ttl at cap",
+			refreshTTL:    15 * day,
+			maxAge:        10 * day,
+			familyCreated: func(time.Time) time.Time { return time.Time{} },
+			expiresAt:     func(now time.Time) time.Time { return now.Add(5 * day) },
+			wantActive:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, tc.refreshTTL, tc.maxAge)
+			ctx := context.Background()
+			now := e.clock.Now()
+			raw := "rt-cap-fixture"
+			if err := e.store.RefreshTokens().Create(ctx, oauth.RefreshToken{
+				TokenHash:       hashHex(raw),
+				FamilyID:        "fam-cap",
+				GrantID:         "grant-cap",
+				ClientID:        confRTClient,
+				UserID:          "user-1",
+				Scope:           "openid",
+				ExpiresAt:       tc.expiresAt(now),
+				FamilyCreatedAt: tc.familyCreated(now),
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			rev := e.postForm("/oauth/revoke", "token="+raw+"&token_type_hint=refresh_token", other)
+			if tc.wantActive {
+				if rev.Code != http.StatusBadRequest {
+					t.Fatalf("non-owner revoke = %d, want 400", rev.Code)
+				}
+				if body := jsonBody(t, rev); body["error"] != "invalid_request" || len(body) != 1 {
+					t.Fatalf("expected only generic invalid_request, got %v", body)
+				}
+			} else if rev.Code != http.StatusOK || rev.Body.Len() != 0 {
+				t.Fatalf("non-owner revoke = %d (body len %d), want empty 200", rev.Code, rev.Body.Len())
+			}
+
+			// Non-owner revocation must never mutate the stored refresh record.
+			got, err := e.store.RefreshTokens().GetByHash(ctx, hashHex(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Consumed {
+				t.Fatal("non-owner revoke mutated stored refresh token state")
+			}
+
+			// Prove owner redemption agrees with the revocation decision.
+			next := e.tokenWithProof(t, refreshForm(raw, ""), nil, owner)
+			if tc.wantActive {
+				if next.code != http.StatusOK || next.access == "" || next.refresh == "" {
+					t.Fatalf("owner could not rotate live refresh token: code=%d err=%q", next.code, next.errCode)
+				}
+			} else if next.code != http.StatusBadRequest || next.errCode != "invalid_grant" {
+				t.Fatalf("owner refresh = %d (%q), want 400 invalid_grant", next.code, next.errCode)
+			}
+		})
+	}
+}
+
 func TestRevokeRequiresValidClientCredentials(t *testing.T) {
 	e := newTokenEnv(t)
 	at := e.issueAccessToken(t, "client-a", "user-1")
